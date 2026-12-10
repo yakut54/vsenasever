@@ -87,19 +87,38 @@ async def webhook(request: Request):
         return JSONResponse({"ok": False, "error": "bad secret"}, status_code=403)
 
     try:
-        update = await request.json()
+        body = await request.json()
     except ValueError:
         return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
 
-    if not isinstance(update, dict):
-        return JSONResponse({"ok": False, "error": "invalid payload"}, status_code=400)
+    # MAX присылает один Update, но допускаем и пачку {"updates": [...]}
+    updates = body.get("updates") if isinstance(body, dict) else None
+    if not isinstance(updates, list):
+        updates = [body]
 
-    update_id = str(update.get("update_id", "")).strip()
-    if not update_id:
-        return JSONResponse({"ok": False, "error": "update_id required"}, status_code=400)
+    for update in updates:
+        if isinstance(update, dict):
+            await _store(update)
 
+    return {"ok": True}
+
+
+def _event_id(update: dict) -> str:
+    """У MAX нет update_id: ключ дедупа — mid сообщения либо составной ключ события."""
+    message = update.get("message") or {}
+    if message.get("mid"):
+        return f"mid:{message['mid']}"
+    user = update.get("user") or {}
+    return "evt:{}:{}:{}:{}".format(
+        update.get("update_type"),
+        update.get("timestamp"),
+        update.get("chat_id"),
+        user.get("user_id"),
+    )
+
+
+async def _store(update: dict) -> None:
     update_type = str(update.get("update_type") or "unknown")
-
     assert pool is not None
     async with pool.acquire() as conn:
         await conn.execute(
@@ -108,7 +127,7 @@ async def webhook(request: Request):
             VALUES ($1, $2, $3::jsonb)
             ON CONFLICT (update_id) DO NOTHING
             """,
-            update_id,
+            _event_id(update),
             update_type,
             json.dumps(update, ensure_ascii=False, default=str),
         )
@@ -116,8 +135,32 @@ async def webhook(request: Request):
     if update_type == "message_created":
         # Отвечаем MAX сразу (200), обработку делаем после ответа.
         asyncio.create_task(_handle_message(update))
+    elif update_type == "bot_started":
+        asyncio.create_task(_save_user(update.get("user") or {}))
 
-    return {"ok": True}
+
+async def _save_user(sender: dict) -> None:
+    user_id = sender.get("user_id")
+    if not user_id or sender.get("is_bot"):
+        return
+    name = " ".join(
+        part for part in (sender.get("first_name"), sender.get("last_name")) if part
+    ).strip() or sender.get("name") or "друг"
+    assert pool is not None
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO bot_users (user_id, name, username)
+            VALUES ($1, $2, $3)
+            ON CONFLICT (user_id) DO UPDATE
+               SET name = EXCLUDED.name,
+                   username = EXCLUDED.username,
+                   last_seen = now()
+            """,
+            int(user_id),
+            name,
+            sender.get("username"),
+        )
 
 
 async def _handle_message(update: dict) -> None:
@@ -133,26 +176,11 @@ async def _handle_message(update: dict) -> None:
         name = " ".join(
             part for part in (sender.get("first_name"), sender.get("last_name")) if part
         ).strip() or sender.get("name") or "друг"
-        username = sender.get("username")
         chat_id = recipient.get("chat_id")
         chat_type = recipient.get("chat_type")
 
         if user_id:
-            assert pool is not None
-            async with pool.acquire() as conn:
-                await conn.execute(
-                    """
-                    INSERT INTO bot_users (user_id, name, username)
-                    VALUES ($1, $2, $3)
-                    ON CONFLICT (user_id) DO UPDATE
-                       SET name = EXCLUDED.name,
-                           username = EXCLUDED.username,
-                           last_seen = now()
-                    """,
-                    int(user_id),
-                    name,
-                    username,
-                )
+            await _save_user(sender)
 
         if ECHO_ENABLED and (user_id or chat_id):
             # Максимум: в диалоге отвечаем на user_id, в чате/канале — на chat_id.
