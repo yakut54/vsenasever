@@ -1,0 +1,21 @@
+{$DOMAIN} {
+	log {
+		output stdout
+		format console
+	}
+
+	encode zstd gzip
+
+	# Входящие вебхуки MAX: только этот путь уходит в бота.
+	handle {$MAX_WEBHOOK_PATH:/webhook} {
+		reverse_proxy bot:8000
+	}
+
+	handle /health {
+		reverse_proxy bot:8000
+	}
+
+	handle {
+		respond "Not Found" 404
+	}
+}

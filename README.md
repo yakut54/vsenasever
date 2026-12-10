@@ -1,0 +1,105 @@
+# MAX-bot: Caddy + Python + PostgreSQL в Docker
+
+Стек для приёма вебхуков мессенджера MAX: Caddy с автоматическим HTTPS,
+Python-бот (FastAPI) и PostgreSQL. Токен бота передаётся только в заголовке
+`Authorization`, входящие вебхуки проверяются по `X-Max-Bot-Api-Secret`.
+
+## Состав
+
+```
+docker-compose.yml       # caddy + bot + pg, наружу только 80/443
+Caddyfile                # automatic HTTPS, /webhook -> bot:8000
+bot/app.py               # POST /webhook (403 без секрета), GET /health
+bot/subscribe.py         # подписка на вебхук с параметром secret
+bot/Dockerfile           # python:3.14-slim + CA Минцифры внутри образа
+scripts/install-ca.sh    # CA Минцифры в систему (для curl/host)
+certs/*.crt              # russian_trusted_root_ca, russian_trusted_sub_ca
+```
+
+## Требования на сервере
+
+Ubuntu 26.04, домен с `A`-записью на IP сервера (без домена — `sslip.io`),
+открытые 80/tcp и 443/tcp+udp.
+
+## Установка Docker (Ubuntu)
+
+```bash
+curl -fsSL https://get.docker.com | sh
+systemctl enable --now docker
+```
+
+## 1. Сертификаты Минцифры РФ
+
+```bash
+sudo bash scripts/install-ca.sh
+```
+
+Сертификаты ложатся в `/usr/local/share/ca-certificates/*.crt` (скачаны с
+`gu-st.ru`, официальное зеркало `gosuslugi.ru/crt`), затем выполняется
+`update-ca-certificates`. Проверка без отключения SSL:
+
+```bash
+curl -sS -o /dev/null -w 'HTTP %{http_code}\n' https://platform-api2.max.ru/
+python3 -c "import urllib.request as u; u.urlopen('https://platform-api2.max.ru/')"
+```
+
+Оба должны вернуть HTTP-ошибку (401/403), но **не** TLS-ошибку.
+Внутри образа бота те же CA уже установлены (`update-ca-certificates` в Dockerfile).
+
+## 2. Запуск стека
+
+```bash
+cp .env.example .env      # или взять готовый .env
+docker compose up -d --build
+docker compose ps
+```
+
+Caddy сам получит сертификат Let's Encrypt для `$DOMAIN`.
+Проверка: `curl -I https://$DOMAIN/health` → `200`.
+
+## 3. Подписка на вебхук
+
+```bash
+docker compose exec bot python subscribe.py
+```
+
+Отправляет `POST /subscriptions` с `url`, `secret` и `update_types`.
+Секрет берётся из `MAX_WEBHOOK_SECRET` (`.env`), в `.env.example` — заглушка.
+
+## 4. Проверка вебхука
+
+```bash
+# без секрета -> 403
+curl -sS -o /dev/null -w '%{http_code}\n' -X POST https://$DOMAIN/webhook \
+     -H 'Content-Type: application/json' -d '{"update_id":"t1","update_type":"bot_started"}'
+
+# с секретом -> 200
+curl -sS -w '\n%{http_code}\n' -X POST https://$DOMAIN/webhook \
+     -H 'Content-Type: application/json' \
+     -H "X-Max-Bot-Api-Secret: $MAX_WEBHOOK_SECRET" \
+     -d '{"update_id":"t1","update_type":"bot_started"}'
+```
+
+## 5. Проверка базы (docker exec pg)
+
+```bash
+docker exec -it pg pg_isready -U maxbot -d maxbot
+docker exec -it pg psql -U maxbot -d maxbot -c "\dt"
+docker exec -it pg psql -U maxbot -d maxbot -c "select update_id, update_type, created_at from updates order by id desc limit 5;"
+docker exec -it pg psql -U maxbot -d maxbot -c "select count(*) as users from bot_users;"
+docker exec -it pg psql -U maxbot -d maxbot -c "select pg_size_pretty(pg_database_size('maxbot')) as db_size;"
+docker exec -it pg psql -U maxbot -d maxbot -c "select update_type, count(*) from updates group by 1 order by 2 desc;"
+```
+
+## Локальный запуск (без TLS)
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build pg bot
+curl -i http://localhost:8000/health
+docker compose -f docker-compose.yml -f docker-compose.local.yml down
+```
+
+## Смена домена
+
+Одна строка в `.env`: `DOMAIN` и `PUBLIC_BASE_URL`. Затем
+`docker compose up -d caddy && docker compose exec bot python subscribe.py`.

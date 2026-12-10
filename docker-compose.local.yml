@@ -1,0 +1,5 @@
+services:
+  # Локальная проверка без TLS/ACME: бот доступен на http://localhost:8000
+  bot:
+    ports:
+      - "8000:8000"
