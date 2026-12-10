@@ -124,10 +124,18 @@ async def _handle_message(update: dict) -> None:
     try:
         message = update.get("message") or {}
         sender = message.get("sender") or {}
+        recipient = message.get("recipient") or {}
+
+        if sender.get("is_bot"):
+            return
+
         user_id = sender.get("user_id")
-        name = sender.get("name") or "друг"
+        name = " ".join(
+            part for part in (sender.get("first_name"), sender.get("last_name")) if part
+        ).strip() or sender.get("name") or "друг"
         username = sender.get("username")
-        chat_id = (message.get("recipient") or {}).get("chat_id")
+        chat_id = recipient.get("chat_id")
+        chat_type = recipient.get("chat_type")
 
         if user_id:
             assert pool is not None
@@ -146,11 +154,17 @@ async def _handle_message(update: dict) -> None:
                     username,
                 )
 
-        if ECHO_ENABLED and chat_id:
+        if ECHO_ENABLED and (user_id or chat_id):
+            # Максимум: в диалоге отвечаем на user_id, в чате/канале — на chat_id.
+            if chat_type == "dialog" or not chat_id:
+                params = {"user_id": user_id}
+            else:
+                params = {"chat_id": chat_id}
+
             async with max_client() as client:
                 response = await client.post(
                     "messages",
-                    params={"chat_id": chat_id},
+                    params=params,
                     json={"text": f"Привет, {name}!"},
                 )
             if response.status_code >= 400:
