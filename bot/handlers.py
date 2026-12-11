@@ -24,10 +24,22 @@ from max_api import MaxApiError, MaxClient
 log = logging.getLogger("bot")
 
 CITY_RE = re.compile(r"^[А-Яа-яЁёA-Za-z][А-Яа-яЁёA-Za-z\-\s.]{1,59}$")
+LETTER_RE = re.compile(r"[A-Za-zА-Яа-яЁё]")
 MAX_STORED_PHOTOS = 30
+MAX_ITEMS = 50
 MAX_PHOTOS_IN_CARD = 12
 MAX_IDENT_LEN = 200
 MAX_ITEM_LEN = 500
+
+
+def _looks_like_part(line: str) -> bool:
+    """Отсекаем «+», «!», пустые строки и эмодзи; номер детали из цифр пропускаем."""
+    if len(line) < 2:
+        return False
+    if LETTER_RE.search(line):
+        return True
+    digits = line.replace(" ", "")
+    return len(digits) >= 3 and digits.isdigit()
 
 
 class Bot:
@@ -48,7 +60,7 @@ class Bot:
             log.debug("событие %s не обрабатывается", update_type)
             return
 
-        await db.upsert_user(self.pool, event.user_id, event.name, event.username)
+        await db.upsert_user(self.pool, event.user_id, event.name)
         if event.kind == "start":
             return await self._start(event)
 
@@ -87,6 +99,12 @@ class Bot:
 
     async def _on_message(self, event: Event, conv: dict[str, Any]) -> None:
         state = conv["state"]
+        if state not in states.KNOWN_STATES:
+            # Черновик от старой версии сценария: начинаем с чистого листа.
+            log.warning("неизвестное состояние %r у %s — начинаю заново", state,
+                        event.user_id)
+            return await self._start(event)
+
         # Любое сообщение пользователя (текст, фото, контакт) закрывает прошлый
         # экран: снимаем с него inline-клавиатуру, чтобы кнопки не висели
         # активными в истории чата. В PARTS экран перерисовывается на месте,
@@ -106,7 +124,7 @@ class Bot:
             return await self._city(event, conv)
         if state == states.PHONE:
             return await self._phone(event, conv)
-        # TECH_TYPE, BRAND, IDENT_KIND, CONFIRM — только кнопки: подсказываем
+        # TECH_TYPE, BRAND, IDENT_KIND, REVIEW — только кнопки: подсказываем
         # и отдаём тот же набор кнопок новым сообщением ниже.
         await self._send(event.user_id, conv, texts.NUDGE, self._nudge_rows(state, conv))
 
@@ -119,15 +137,24 @@ class Bot:
             return keyboards.brand(conv["data"].get("tech_key") or "")
         if state == states.IDENT_KIND:
             return keyboards.ident_kind()
-        if state == states.CONFIRM:
-            return keyboards.confirm()
+        if state == states.REVIEW:
+            return keyboards.review()
         return None
 
     async def _from_idle(self, event: Event, conv: dict[str, Any]) -> None:
         """Пользователь сразу написал текст или прислал фото: это и есть список."""
         conv["data"] = self._blank_data()
-        _ = self._absorb(event, conv)
-        if not conv["data"]["items"] and not conv["data"]["images"]:
+        used, rejected = self._absorb(event, conv)
+        if not used:
+            if rejected:
+                conv["state"] = states.PARTS
+                await self._send(
+                    event.user_id,
+                    conv,
+                    f"{texts.rejected_note(rejected)}\n\n{texts.PARTS_PROMPT}",
+                    keyboards.parts(),
+                )
+                return
             # На приветствии клавиатура уже снята: возвращаем её, иначе шаг мёртв.
             await self._send(
                 event.user_id, conv, texts.UNSUPPORTED, keyboards.greeting()
@@ -137,19 +164,20 @@ class Bot:
         await self._send(
             event.user_id,
             conv,
-            texts.params_screen(conv["data"]),
+            texts.params_screen(conv["data"], rejected),
             keyboards.params(conv["data"]),
         )
 
     async def _collect_parts(self, event: Event, conv: dict[str, Any]) -> None:
-        if not self._absorb(event, conv):
+        used, rejected = self._absorb(event, conv)
+        data = conv["data"]
+        if not used and not rejected:
             await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
             return
-        data = conv["data"]
         await self._edit(
             event.user_id,
             conv,
-            texts.parts_screen(data["items"], len(data["images"])),
+            texts.parts_screen(data["items"], len(data["images"]), rejected),
             keyboards.parts(),
         )
 
@@ -159,7 +187,8 @@ class Bot:
         Старый экран остаётся в истории без кнопок, актуальный экран уходит вниз
         новым сообщением: пользователь видит свежий ответ бота.
         """
-        if not self._absorb(event, conv):
+        used, rejected = self._absorb(event, conv)
+        if not used and not rejected:
             # Клавиатуру прошлого экрана уже сняли: возвращаем её вместе с экраном,
             # иначе пользователь останется без кнопок.
             await self._send(
@@ -172,17 +201,21 @@ class Bot:
         await self._send(
             event.user_id,
             conv,
-            texts.params_screen(conv["data"]),
+            texts.params_screen(conv["data"], rejected),
             keyboards.params(conv["data"]),
         )
 
     async def _ident_value(self, event: Event, conv: dict[str, Any]) -> None:
         data = conv["data"]
+        text = " ".join(event.text.split())
+        if text and not _looks_like_part(text):
+            await self._send(event.user_id, conv, texts.IDENT_INVALID, None)
+            return
         used = False
         if event.images:
-            used = self._absorb(event, conv)
-        if event.text:
-            data["ident_value"] = texts.clip(event.text, MAX_IDENT_LEN)
+            used, _ = self._absorb(event, conv)
+        if text:
+            data["ident_value"] = texts.clip(text, MAX_IDENT_LEN)
             used = True
         if not used:
             await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
@@ -197,6 +230,12 @@ class Bot:
             return
         conv["data"]["city"] = city
         await db.save_profile(self.pool, event.user_id, city=city)
+        profile = await db.get_profile(self.pool, event.user_id) or {}
+        phone = conv["data"].get("phone") or profile.get("phone")
+        if phone:
+            # Телефон уже знаем — не гоняем клиента по второму кругу.
+            conv["data"]["phone"] = phone
+            return await self._review(event.user_id, conv)
         await self._ask_phone(event.user_id, conv)
 
     async def _phone(self, event: Event, conv: dict[str, Any]) -> None:
@@ -215,7 +254,7 @@ class Bot:
         await db.save_profile(self.pool, event.user_id, phone=phone, consent=True)
         if not verified:
             log.info("телефон введён вручную (без подтверждения MAX) у %s", event.user_id)
-        await self._finalize(event, conv)
+        await self._review(event.user_id, conv)
 
     # --- кнопки ------------------------------------------------------------
 
@@ -240,8 +279,8 @@ class Bot:
             return await self._parts(event, conv, action)
         if step == "params":
             return await self._params(event, conv, action)
-        if step == "confirm":
-            return await self._confirm(event, conv, action)
+        if step == "review":
+            return await self._review_action(event, conv, action)
         return await self._answer(event, conv, notify=texts.STALE)
 
     @staticmethod
@@ -253,7 +292,7 @@ class Bot:
             "ident": states.IDENT_KIND,
             "parts": states.PARTS,
             "params": states.PARAMS,
-            "confirm": states.CONFIRM,
+            "review": states.REVIEW,
         }.get(step) == state
 
     async def _quick(self, event: Event, conv: dict[str, Any]) -> None:
@@ -272,7 +311,7 @@ class Bot:
     ) -> None:
         data = conv["data"]
         if action == "skip":
-            data.pop("tech_type", None)
+            data["tech_type"] = ""
             data.pop("tech_key", None)
             data.pop("brand", None)
             await self._answer(event, conv, text="Тип техники: не указан", rows=[])
@@ -382,37 +421,54 @@ class Bot:
         profile = await db.get_profile(self.pool, event.user_id) or {}
         city = data.get("city") or profile.get("city")
         phone = data.get("phone") or profile.get("phone")
+        if city:
+            data["city"] = city
+        if phone:
+            data["phone"] = phone
 
-        if city and phone:
-            conv["state"] = states.CONFIRM
-            await self._send(
-                event.user_id,
-                conv,
-                texts.confirm_profile(city, phone),
-                keyboards.confirm(),
-            )
-            return
         if not city:
             conv["state"] = states.CITY
             await self._send(event.user_id, conv, texts.CITY_PROMPT, None)
             return
-        data["city"] = city
-        await self._ask_phone(event.user_id, conv)
+        if not phone:
+            await self._ask_phone(event.user_id, conv)
+            return
+        await self._review(event.user_id, conv)
 
     async def _ask_phone(self, user_id: int, conv: dict[str, Any]) -> None:
         conv["state"] = states.PHONE
         await self._send(user_id, conv, texts.PHONE_PROMPT, keyboards.phone())
 
-    async def _confirm(
+    async def _review(self, user_id: int, conv: dict[str, Any]) -> None:
+        """Единый экран проверки заявки перед отправкой в канал."""
+        conv["state"] = states.REVIEW
+        await self._send(
+            user_id, conv, texts.review_screen(conv["data"]), keyboards.review()
+        )
+
+    async def _review_action(
         self, event: Event, conv: dict[str, Any], action: str
     ) -> None:
-        if action == "ok":
+        if action == "send":
             await self._answer(event, conv, rows=[])
             return await self._finalize(event, conv)
-        if action == "edit":
+        if action == "parts":
+            conv["state"] = states.PARTS
+            data = conv["data"]
+            await self._answer(event, conv, rows=[])
+            return await self._send(
+                event.user_id,
+                conv,
+                texts.parts_screen(data["items"], len(data["images"])),
+                keyboards.parts(),
+            )
+        if action == "city":
             conv["state"] = states.CITY
             await self._answer(event, conv, rows=[])
             return await self._send(event.user_id, conv, texts.CITY_PROMPT, None)
+        if action == "phone":
+            await self._answer(event, conv, rows=[])
+            return await self._ask_phone(event.user_id, conv)
         return await self._answer(event, conv, notify=texts.STALE)
 
     # --- финал -------------------------------------------------------------
@@ -423,11 +479,10 @@ class Bot:
         order = {
             "user_id": event.user_id,
             "name": event.name,
-            "username": event.username,
             "phone": data.get("phone") or profile.get("phone"),
             "city": data.get("city") or profile.get("city"),
             "payer_type": data.get("payer"),
-            "tech_type": data.get("tech_type"),
+            "tech_type": data.get("tech_type") or None,
             "brand": data.get("brand"),
             "ident_kind": data.get("ident_kind"),
             "ident_value": data.get("ident_value"),
@@ -606,34 +661,39 @@ class Bot:
 
     @staticmethod
     def _blank_data() -> dict[str, Any]:
-        return {
-            "items": [],
-            "images": [],
-            "term": keyboards.DEFAULTS["term"],
-            "quality": keyboards.DEFAULTS["quality"],
-            "payer": keyboards.DEFAULTS["payer"],
-        }
+        data: dict[str, Any] = {"items": [], "images": []}
+        data.update(keyboards.DEFAULTS)
+        return data
 
     @staticmethod
     def _init_params(data: dict[str, Any]) -> None:
         for name, default in keyboards.DEFAULTS.items():
             data.setdefault(name, default)
 
-    def _absorb(self, event: Event, conv: dict[str, Any]) -> bool:
+    def _absorb(self, event: Event, conv: dict[str, Any]) -> tuple[bool, list[str]]:
+        """Добавляет позиции и фото. Возвращает (что-то принято, что не разобрали)."""
         data = conv["data"]
         data.setdefault("items", [])
         data.setdefault("images", [])
         used = False
+        rejected: list[str] = []
         if event.text:
-            for line in event.text.splitlines():
-                line = line.strip(" -•\t")
-                if line:
-                    data["items"].append(texts.clip(line, MAX_ITEM_LEN))
-            used = bool(event.text.strip())
+            for raw in event.text.splitlines():
+                line = " ".join(raw.strip(" -•–—\t").split())
+                if not line:
+                    continue
+                if not _looks_like_part(line):
+                    rejected.append(texts.clip(line, 60))
+                    continue
+                if len(data["items"]) >= MAX_ITEMS:
+                    log.info("лимит позиций (%d) достигнут у %s", MAX_ITEMS, event.user_id)
+                    break
+                data["items"].append(texts.clip(line, MAX_ITEM_LEN))
+                used = True
         for image in event.images:
             if len(data["images"]) >= MAX_STORED_PHOTOS:
                 log.info("лимит фото (%d) достигнут у %s", MAX_STORED_PHOTOS, event.user_id)
                 break
             data["images"].append(image.token)
             used = True
-        return used
+        return used, rejected

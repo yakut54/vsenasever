@@ -71,10 +71,10 @@ class FakeDB:
         self.orders: list[dict] = []
         self.next_id = 100
 
-    async def upsert_user(self, pool, user_id, name, username):
+    async def upsert_user(self, pool, user_id, name):
         self.users.setdefault(user_id, {"phone": None, "city": None, "payer_type": None,
                                         "consent_at": None})
-        self.users[user_id].update(name=name, username=username)
+        self.users[user_id]["name"] = name
 
     async def get_profile(self, pool, user_id):
         return dict(self.users.get(user_id) or {}) or None
@@ -142,17 +142,16 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     # --- помощники -----------------------------------------------------
 
     def start(self):
-        return Event("start", self.uid, "Иван Петров", "ivan")
+        return Event("start", self.uid, "Иван Петров")
 
     def msg(self, text="", images=(), contact=None):
-        return Event("message", self.uid, "Иван Петров", "ivan", text=text,
+        return Event("message", self.uid, "Иван Петров", text=text,
                      images=tuple(images), contact=contact)
 
     async def click(self, payload):
         conv = self.fake_db.convs.get(self.uid) or {}
-        event = Event("callback", self.uid, "Иван Петров", "ivan",
-                      callback_id="cb", payload=payload,
-                      message_mid=conv.get("screen_mid"))
+        event = Event("callback", self.uid, "Иван Петров", callback_id="cb",
+                      payload=payload, message_mid=conv.get("screen_mid"))
         await self.bot.handle({"update_type": "message_callback"}, event)
 
     async def say(self, text="", images=(), contact=None):
@@ -184,12 +183,21 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|quality")
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["quality"], "Только оригинал")
 
+        await self.click("params|tech_type")
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "Грузовые")
         await self.click("params|next")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.CITY)
         await self.say("Иркутск")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PHONE)
 
         await self.say("+7 (999) 000-11-22")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.REVIEW)
+        review = self.fake_client.last_user_text()
+        self.assertIn("Проверьте заявку", review)
+        self.assertIn("+79990001122", review)
+        self.assertIn("Иркутск", review)
+
+        await self.click("review|send")
         self.assertNotIn(self.uid, self.fake_db.convs)
 
         order = self.fake_db.orders[0]
@@ -197,6 +205,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order["phone"], "+79990001122")
         self.assertEqual(order["items"], "Форсунка 4M51, 4 шт")
         self.assertEqual(order["quality"], "Только оригинал")
+        self.assertEqual(order["tech_type"], "Грузовые")
         self.assertEqual(order["status"], "sent")
         self.assertEqual(order["manager_chat_id"], CHANNEL)
 
@@ -204,8 +213,10 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Заявка №101", card["text"])
         self.assertIn("+79990001122", card["text"])
         self.assertIn("Иркутск", card["text"])
-        self.assertIn("@ivan", card["text"])
+        self.assertIn("user_id 555", card["text"])
+        self.assertNotIn("@", card["text"])
         self.assertIn("Форсунка 4M51", card["text"])
+        self.assertIn("Техника: Грузовые", card["text"])
 
         self.assertIn(f"Заявка №{order['id']} принята", self.fake_client.last_user_text())
         self.assertEqual(self.fake_db.users[self.uid]["consent_at"], "yes")
@@ -248,6 +259,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|next")
         await self.say("Усть-Кут")
         await self.say("89990001122")
+        await self.click("review|send")
 
         order = self.fake_db.orders[0]
         self.assertEqual(order["tech_type"], "Грузовые")
@@ -281,26 +293,61 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|next")
         await self.say("Иркутск")
         await self.say(contact=Contact("+79990001122", True))
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.REVIEW)
+        await self.click("review|send")
         self.assertEqual(self.fake_db.orders[0]["phone"], "+79990001122")
 
-    async def test_existing_profile_confirm(self):
+    async def test_existing_profile_goes_to_review(self):
         self.fake_db.users[self.uid] = {"phone": "+79990001122", "city": "Иркутск",
                                         "payer_type": "Физлицо", "consent_at": "yes"}
         await self.run_to_params()
         await self.click("params|next")
-        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.CONFIRM)
-        self.assertIn("+79990001122", self.fake_client.last_user_text())
-        await self.click("confirm|ok")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.REVIEW)
+        review = self.fake_client.last_user_text()
+        self.assertIn("+79990001122", review)
+        self.assertIn("Иркутск", review)
+        await self.click("review|send")
         self.assertEqual(len(self.fake_db.orders), 1)
         self.assertNotIn(self.uid, self.fake_db.convs)
 
-    async def test_confirm_edit_asks_city(self):
+    async def test_review_city_asks_city(self):
         self.fake_db.users[self.uid] = {"phone": "+79990001122", "city": "Иркутск",
                                         "payer_type": None, "consent_at": None}
         await self.run_to_params()
         await self.click("params|next")
-        await self.click("confirm|edit")
+        await self.click("review|city")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.CITY)
+
+    async def test_review_phone_asks_phone(self):
+        await self.run_to_params()
+        await self.click("params|next")
+        await self.say("Иркутск")
+        await self.say("+79990001122")
+        await self.click("review|phone")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PHONE)
+        buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(buttons[0][0]["type"], "request_contact")
+
+    async def test_tech_cycle_on_params_screen(self):
+        await self.run_to_params()
+        await self.click("params|tech_type")
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "Грузовые")
+        self.assertIn("Техника: Грузовые", self.fake_client.answers[-1]["text"])
+        await self.click("params|tech_type")
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "Спецтехника")
+        await self.click("params|tech_type")
+        await self.click("params|tech_type")
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "")
+
+    async def test_review_parts_returns_to_editor(self):
+        await self.run_to_params()
+        await self.click("params|next")
+        await self.say("Иркутск")
+        await self.say("+79990001122")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.REVIEW)
+        await self.click("review|parts")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
+        self.assertIn("Список запчастей", self.fake_client.last_user_text())
 
     async def test_invalid_inputs_keep_state(self):
         await self.run_to_params()
@@ -323,7 +370,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_stale_button_ignored(self):
         await self.run_to_params()
         conv = self.fake_db.convs[self.uid]
-        stale = Event("callback", self.uid, "Иван", None, callback_id="cb",
+        stale = Event("callback", self.uid, "Иван", callback_id="cb",
                       payload="parts|next", message_mid="mid-old")
         await self.bot.handle({"update_type": "message_callback"}, stale)
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAMS)
@@ -405,9 +452,10 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.run_to_params()
         await self.click("params|term")
         buttons = self.fake_client.answers[-1]["attachments"][0]["payload"]["buttons"]
-        self.assertEqual(buttons[0][0]["text"], "⏱ Срок: 7–14 дней")
-        self.assertEqual(buttons[1][0]["text"], "🎯 Качество: Оригинал / аналог")
-        self.assertEqual(buttons[2][0]["text"], "💳 Плательщик: Физлицо")
+        self.assertEqual(buttons[0][0]["text"], "🚚 Техника: не указана")
+        self.assertEqual(buttons[1][0]["text"], "⏱ Срок: 7–14 дней")
+        self.assertEqual(buttons[2][0]["text"], "🎯 Качество: Оригинал / аналог")
+        self.assertEqual(buttons[3][0]["text"], "💳 Плательщик: Физлицо")
 
     async def test_contact_removes_phone_button_from_history(self):
         await self.run_to_params()
@@ -418,7 +466,41 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             {"mid": phone_mid, "text": None, "attachments": []}, self.fake_client.edits
         )
+        await self.click("review|send")
         self.assertEqual(self.fake_db.orders[0]["phone"], "+79990001122")
+
+    async def test_junk_line_is_not_a_part(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.click("start|quick")
+        await self.say("+++")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["items"], [])
+        self.assertIn("Не разобрал", self.fake_client.edits[-1]["text"])
+
+    async def test_junk_from_idle_starts_parts(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.say("+++")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["items"], [])
+        self.assertIn("Не разобрал", self.fake_client.last_user_text())
+        self.assertIn("по одной в строке", self.fake_client.last_user_text())
+
+    async def test_mixed_lines_keep_valid_part(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.click("start|quick")
+        await self.say("+++\nФорсунка 4M51, 4 шт")
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["items"],
+                         ["Форсунка 4M51, 4 шт"])
+        self.assertIn("Не разобрал", self.fake_client.edits[-1]["text"])
+
+    async def test_ident_value_rejects_junk(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.click("start|tech")
+        await self.click("tech|skip")
+        await self.click("ident|set:vin")
+        await self.say("++")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
+        self.assertEqual(self.fake_client.last_user_text(), texts.IDENT_INVALID)
 
     async def test_channel_failure_keeps_order_pending(self):
         self.bot.client.fail_channel = True
@@ -426,6 +508,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|next")
         await self.say("Иркутск")
         await self.say("+79990001122")
+        await self.click("review|send")
         self.assertEqual(len(self.fake_db.orders), 1)
         self.assertEqual(self.fake_db.orders[0]["status"], "new")
         self.assertTrue(self.fake_db.orders[0]["delivery_error"])
@@ -444,6 +527,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|next")
         await self.say("Иркутск")
         await self.say("+79990001122")
+        await self.click("review|send")
 
         order = self.fake_db.orders[0]
         self.assertEqual(order["status"], "sent")
@@ -462,7 +546,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
 class CardTests(unittest.TestCase):
     def test_card_fields_and_truncation(self):
         order = {
-            "id": 7, "user_id": 1, "name": "Пётр", "username": None,
+            "id": 7, "user_id": 1, "name": "Пётр",
             "phone": "+79990001122", "city": "Иркутск", "payer_type": "Организация (безнал)",
             "tech_type": "Спецтехника", "brand": "Komatsu", "ident_kind": "Серийный номер",
             "ident_value": "S123", "items": "x" * 5000, "images": ["a", "b"],
@@ -471,10 +555,18 @@ class CardTests(unittest.TestCase):
         card = texts.order_card(order)
         self.assertLessEqual(len(card), texts.MAX_TEXT)
         self.assertIn("Заявка №7", card)
-        self.assertIn("без @username", card)
+        self.assertIn("Пётр · user_id 1", card)
+        self.assertNotIn("@", card)
         self.assertIn("Спецтехника · Komatsu", card)
         self.assertIn("Серийный номер: S123", card)
         self.assertIn("Фото: 2", card)
+
+    def test_card_without_tech(self):
+        order = {"id": 1, "user_id": 5, "name": "Дмитрий", "tech_type": None,
+                 "items": "тест", "images": []}
+        card = texts.order_card(order)
+        self.assertIn("Техника: не указана", card)
+        self.assertNotIn("без @username", card)
 
     def test_clip(self):
         self.assertEqual(texts.clip("abc", 3), "abc")
@@ -485,6 +577,8 @@ class CardTests(unittest.TestCase):
         self.assertEqual(keyboards.cycle("term", "Из Китая (40–60)"), "До 7 дней")
         self.assertEqual(keyboards.cycle("term", "неизвестно"), "До 7 дней")
         self.assertEqual(keyboards.cycle("payer", "Физлицо"), "Организация (безнал)")
+        self.assertEqual(keyboards.cycle("tech_type", "Легковые"), "")
+        self.assertEqual(keyboards.cycle("tech_type", ""), "Грузовые")
 
     def test_payload_roundtrip(self):
         import keyboards
@@ -495,24 +589,42 @@ class CardTests(unittest.TestCase):
     def test_params_buttons_show_current_values(self):
         import keyboards
         rows = keyboards.params(
-            {"term": "До 7 дней", "quality": "Аналог", "payer": "Организация (безнал)"}
+            {"tech_type": "Грузовые", "term": "До 7 дней", "quality": "Аналог",
+             "payer": "Организация (безнал)"}
         )
         self.assertEqual(
-            [row[0]["text"] for row in rows[:3]],
+            [row[0]["text"] for row in rows[:4]],
             [
+                "🚚 Техника: Грузовые",
                 "⏱ Срок: До 7 дней",
                 "🎯 Качество: Аналог",
                 "💳 Плательщик: Организация (безнал)",
             ],
         )
-        self.assertEqual(rows[3][0]["payload"], "params|next")
+        self.assertEqual(rows[4][0]["payload"], "params|next")
 
     def test_params_buttons_fall_back_to_defaults(self):
         import keyboards
         rows = keyboards.params({})
-        self.assertEqual(rows[0][0]["text"], f"⏱ Срок: {keyboards.DEFAULTS['term']}")
-        self.assertEqual(rows[1][0]["text"], f"🎯 Качество: {keyboards.DEFAULTS['quality']}")
-        self.assertEqual(rows[2][0]["text"], f"💳 Плательщик: {keyboards.DEFAULTS['payer']}")
+        self.assertEqual(rows[0][0]["text"], "🚚 Техника: не указана")
+        self.assertEqual(rows[1][0]["text"], f"⏱ Срок: {keyboards.DEFAULTS['term']}")
+        self.assertEqual(rows[2][0]["text"], f"🎯 Качество: {keyboards.DEFAULTS['quality']}")
+        self.assertEqual(rows[3][0]["text"], f"💳 Плательщик: {keyboards.DEFAULTS['payer']}")
+
+    def test_review_screen_shows_key_fields(self):
+        screen = texts.review_screen({
+            "tech_type": "Легковые", "items": ["Фильтр масляный", "Колодки"],
+            "images": ["a"], "term": "До 7 дней", "quality": "Аналог",
+            "payer": "Физлицо", "city": "Иркутск", "phone": "+79990001122",
+        })
+        for needle in ("Техника: Легковые", "Фильтр масляный", "Иркутск",
+                       "+79990001122"):
+            self.assertIn(needle, screen)
+
+    def test_review_screen_flags_photo_without_text(self):
+        screen = texts.review_screen({"items": [], "images": ["a"], "term": "До 7 дней",
+                                      "quality": "Аналог", "payer": "Физлицо"})
+        self.assertIn("текст не указан", screen)
 
 
 if __name__ == "__main__":

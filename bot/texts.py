@@ -33,11 +33,14 @@ GREETING = """Здравствуйте! Я бот по подбору автоз
 def greeting(delivery_rub: int) -> str:
     return GREETING.format(delivery=delivery_rub)
 
-QUICK_PROMPT = """Напишите, что нужно, в свободной форме — можно списком или фото.
+QUICK_PROMPT = """Напишите, что нужно, — по одной позиции в строке.
 
-Например: «Форсунка 4M51, 4 шт.» или «Стойка амортизатора передняя, левая».
+Минимум — название детали. Если знаете, добавьте номер и количество:
+• Форсунка 4M51, 4 шт.
+• Стойка амортизатора передняя, левая
 
-Отправляйте по одному сообщению или несколько подряд — я всё соберу."""
+Фото накладной, шильдика или самой детали тоже подойдёт — можно несколько
+сообщений подряд. Когда закончите, нажмите «Далее»."""
 
 TECH_PROMPT = "Какая техника? Выберите вариант кнопкой ниже."
 
@@ -52,10 +55,11 @@ IDENT_VALUE_PROMPTS = {
     "none": "Напишите модель и год выпуска, например: «Howo 2019» или «Toyota Camry 2015».",
 }
 
-PARTS_PROMPT = """Теперь список запчастей: текстом или фото.
+PARTS_PROMPT = """Добавьте позиции — текстом или фото, по одной в строке.
 
-Можно несколько сообщений подряд — накладная, скриншот из каталога, фото детали.
-Когда закончите, нажмите «Далее»."""
+Например: «Тормозные колодки WVA 29087, 1 компл.»
+Подойдут накладная, скриншот каталога или фото детали — можно несколько
+сообщений подряд. Когда закончите, нажмите «Далее»."""
 
 CITY_PROMPT = "В какой город доставлять? Напишите название города."
 
@@ -67,6 +71,11 @@ PHONE_INVALID = "Не получилось разобрать номер. При
 
 CITY_INVALID = "Похоже, это не название города. Напишите город текстом, например: Иркутск."
 
+IDENT_INVALID = (
+    "Не похоже на идентификатор. Пришлите VIN, номер кузова или серийный номер — "
+    "текстом или фото шильдика."
+)
+
 CARD_DELIVERY_ERROR = (
     "Заявка сохранена, но канал менеджеров недоступен. "
     "Мы отправим её повторно автоматически. Номер заявки: №{number}."
@@ -74,7 +83,9 @@ CARD_DELIVERY_ERROR = (
 
 STALE = "Этот шаг уже пройден — продолжайте с последнего сообщения бота."
 
-UNSUPPORTED = "Видео и файлы не принимаю. Пришлите текст или фото."
+UNSUPPORTED = (
+    "Голосовые, видео и файлы не принимаю. Напишите текстом или пришлите фото."
+)
 
 NUDGE = "На этом шаге нужен ответ кнопкой — выберите вариант ниже."
 
@@ -88,27 +99,43 @@ def clip(text: str, limit: int = MAX_TEXT) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def parts_screen(items: list[str], photos: int) -> str:
+def rejected_note(rejected: list[str]) -> str:
+    shown = ", ".join(f"«{clip(line, 40)}»" for line in rejected[:3])
+    more = f" и ещё {len(rejected) - 3}" if len(rejected) > 3 else ""
+    return (
+        f"Не разобрал как позиции: {shown}{more}.\n"
+        "Напишите название детали — например, «Форсунка 4M51, 4 шт»."
+    )
+
+
+def parts_screen(items: list[str], photos: int, rejected: list[str] | None = None) -> str:
     lines = [f"• {clip(i, 120)}" for i in items[:20]]
     if len(items) > 20:
         lines.append(f"…и ещё {len(items) - 20}")
     body = "\n".join(lines) if lines else "пока пусто"
-    return clip(
+    text = (
         f"Список запчастей ({len(items)} поз., фото: {photos}):\n\n{body}\n\n"
         "Пришлите ещё текстом или фото — или нажмите «Далее»."
     )
+    if rejected:
+        text += f"\n\n{rejected_note(rejected)}"
+    return clip(text)
 
 
-def params_screen(data: dict[str, Any]) -> str:
+def params_screen(data: dict[str, Any], rejected: list[str] | None = None) -> str:
     items = data.get("items") or []
-    return clip(
+    text = (
         "Параметры предложения — нажмите кнопку, чтобы изменить:\n\n"
+        f"🚚 Техника: {data.get('tech_type') or 'не указана'}\n"
         f"⏱ Срок: {data.get('term')}\n"
         f"🎯 Качество: {data.get('quality')}\n"
         f"💳 Плательщик: {data.get('payer')}\n\n"
         f"{TERM_NOTE}\n\n"
         f"Запчасти: {len(items)} поз., фото: {len(data.get('images') or [])}"
     )
+    if rejected:
+        text += f"\n\n{rejected_note(rejected)}"
+    return clip(text)
 
 
 def parts_locked(items: int, photos: int) -> str:
@@ -118,38 +145,34 @@ def parts_locked(items: int, photos: int) -> str:
 def params_locked(data: dict[str, Any]) -> str:
     return clip(
         "Параметры приняты:\n\n"
+        f"🚚 Техника: {data.get('tech_type') or 'не указана'}\n"
         f"⏱ Срок: {data.get('term')}\n"
         f"🎯 Качество: {data.get('quality')}\n"
         f"💳 Плательщик: {data.get('payer')}"
     )
 
 
-def summary(data: dict[str, Any]) -> str:
-    ident = data.get("ident_value")
-    tech = " · ".join(x for x in (data.get("tech_type"), data.get("brand")) if x)
-    lines = [
-        "Проверьте заявку перед отправкой:",
-        "",
-        f"Техника: {tech or 'не указана'}",
-    ]
-    if ident:
-        lines.append(f"{data.get('ident_kind') or 'Идентификатор'}: {clip(ident, 120)}")
-    lines += [
-        f"Запчасти: {len(data.get('items') or [])} поз., фото: {len(data.get('images') or [])}",
-        f"Срок: {data.get('term')}",
-        f"Качество: {data.get('quality')}",
-        f"Плательщик: {data.get('payer')}",
-    ]
-    return clip("\n".join(lines))
-
-
-def confirm_profile(city: str, phone: str) -> str:
+def review_screen(data: dict[str, Any]) -> str:
+    items = data.get("items") or []
+    photos = len(data.get("images") or [])
+    preview = [f"• {clip(i, 100)}" for i in items[:5]]
+    if len(items) > 5:
+        preview.append(f"…и ещё {len(items) - 5}")
+    if not preview:
+        preview.append(
+            "• текст не указан — менеджер посмотрит фото" if photos else "• пока пусто"
+        )
     return clip(
-        "Ваши данные сохранены:\n\n"
-        f"🏙 Город: {city}\n"
-        f"📱 Телефон: {phone}\n\n"
-        "Если всё верно, отправляйте заявку.\n\n"
-        "Отправляя номер, вы соглашаетесь на обработку данных для расчёта заявки."
+        "Проверьте заявку перед отправкой:\n\n"
+        f"🚚 Техника: {data.get('tech_type') or 'не указана'}\n"
+        "🛠 Запчасти:\n" + "\n".join(preview) + "\n\n"
+        f"⏱ Срок: {data.get('term')}\n"
+        f"🎯 Качество: {data.get('quality')}\n"
+        f"💳 Плательщик: {data.get('payer')}\n"
+        f"🏙 Город: {data.get('city') or '—'}\n"
+        f"📱 Телефон: {data.get('phone') or '—'}\n\n"
+        "Если всё верно — отправляйте: менеджер проверит наличие, "
+        "назовёт цену и сроки."
     )
 
 
@@ -175,15 +198,13 @@ def _fmt_time(value: Any) -> str:
 
 
 def order_card(order: dict[str, Any]) -> str:
-    username = order.get("username")
-    contact = f"@{username}" if username else "без @username"
     tech = " · ".join(x for x in (order.get("tech_type"), order.get("brand")) if x) or "не указана"
     images = order.get("images") or []
 
     lines = [
         f"🆕 Заявка №{order['id']}",
         "",
-        f"👤 {order.get('name') or 'без имени'} ({contact}, user_id {order.get('user_id')})",
+        f"👤 {order.get('name') or 'без имени'} · user_id {order.get('user_id')}",
         f"📱 {order.get('phone') or 'телефон не указан'}",
         f"🏙 {order.get('city') or 'город не указан'}",
         f"💳 Плательщик: {order.get('payer_type') or '—'}",

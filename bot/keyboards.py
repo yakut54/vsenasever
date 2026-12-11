@@ -43,11 +43,22 @@ IDENT_OPTIONS: list[tuple[str, str]] = [
 TERMS: list[str] = ["До 7 дней", "7–14 дней", "14–30 дней", "Из Китая (40–60)"]
 QUALITIES: list[str] = ["Оригинал / аналог", "Только оригинал", "Аналог"]
 PAYERS: list[str] = ["Физлицо", "Организация (безнал)"]
+TECH_TYPES: list[str] = ["", "Грузовые", "Спецтехника", "Легковые"]
 
-DEFAULTS = {"term": TERMS[0], "quality": QUALITIES[0], "payer": PAYERS[0]}
+DEFAULTS = {
+    "tech_type": TECH_TYPES[0],
+    "term": TERMS[0],
+    "quality": QUALITIES[0],
+    "payer": PAYERS[0],
+}
 
 # Подписи параметров на циклических кнопках: показываем текущее значение.
-PARAM_LABELS = {"term": "⏱ Срок", "quality": "🎯 Качество", "payer": "💳 Плательщик"}
+PARAM_LABELS = {
+    "tech_type": "🚚 Техника",
+    "term": "⏱ Срок",
+    "quality": "🎯 Качество",
+    "payer": "💳 Плательщик",
+}
 
 CALLBACK, CONTACT = "callback", "request_contact"
 
@@ -126,16 +137,18 @@ def parts() -> list[list[dict[str, Any]]]:
 def params(current: dict[str, str]) -> list[list[dict[str, Any]]]:
     rows: list[list[dict[str, Any]]] = []
     for name, label in PARAM_LABELS.items():
-        value = current.get(name) or DEFAULTS[name]
+        value = current.get(name) or DEFAULTS[name] or "не указана"
         rows.append([_step_button("params", name, f"{label}: {value}")])
     rows.append([_step_button("params", "next", "✅ Далее (город и контакт)")])
     return rows
 
 
-def confirm() -> list[list[dict[str, Any]]]:
+def review() -> list[list[dict[str, Any]]]:
     return [
-        [_step_button("confirm", "ok", "✅ Верно, отправить")],
-        [_step_button("confirm", "edit", "✏️ Изменить")],
+        [_step_button("review", "send", "✅ Отправить заявку")],
+        [_step_button("review", "parts", "✏️ Изменить список")],
+        [_step_button("review", "city", "🏙 Город")],
+        [_step_button("review", "phone", "📱 Телефон")],
     ]
 
 
@@ -145,7 +158,12 @@ def phone() -> list[list[dict[str, Any]]]:
 
 # --- переключатели ---------------------------------------------------------
 
-_CYCLES = {"term": TERMS, "quality": QUALITIES, "payer": PAYERS}
+_CYCLES = {
+    "tech_type": TECH_TYPES,
+    "term": TERMS,
+    "quality": QUALITIES,
+    "payer": PAYERS,
+}
 
 
 def cycle(name: str, current: str) -> str:

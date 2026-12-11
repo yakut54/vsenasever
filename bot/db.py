@@ -10,7 +10,6 @@ DDL = """
 CREATE TABLE IF NOT EXISTS bot_users (
     user_id    BIGINT PRIMARY KEY,
     name       TEXT,
-    username   TEXT,
     phone      TEXT,
     city       TEXT,
     payer_type TEXT,
@@ -55,7 +54,6 @@ CREATE TABLE IF NOT EXISTS orders (
     id              BIGSERIAL PRIMARY KEY,
     user_id         BIGINT NOT NULL,
     name            TEXT,
-    username        TEXT,
     phone           TEXT,
     city            TEXT,
     payer_type      TEXT,
@@ -136,21 +134,17 @@ async def unprocessed_updates(pool: asyncpg.Pool) -> list[tuple[str, dict[str, A
 
 # --- пользователи, чаты ----------------------------------------------------
 
-async def upsert_user(
-    pool: asyncpg.Pool, user_id: int, name: str, username: str | None
-) -> None:
+async def upsert_user(pool: asyncpg.Pool, user_id: int, name: str) -> None:
     await pool.execute(
         """
-        INSERT INTO bot_users (user_id, name, username)
-        VALUES ($1, $2, $3)
+        INSERT INTO bot_users (user_id, name)
+        VALUES ($1, $2)
         ON CONFLICT (user_id) DO UPDATE
            SET name = EXCLUDED.name,
-               username = EXCLUDED.username,
                last_seen = now()
         """,
         user_id,
         name,
-        username,
     )
 
 
@@ -260,7 +254,6 @@ async def reset_conversation(pool: asyncpg.Pool, user_id: int) -> None:
 _ORDER_FIELDS = (
     "user_id",
     "name",
-    "username",
     "phone",
     "city",
     "payer_type",
@@ -279,9 +272,9 @@ async def create_order(pool: asyncpg.Pool, order: dict[str, Any]) -> int:
     return await pool.fetchval(
         """
         INSERT INTO orders (
-            user_id, name, username, phone, city, payer_type,
+            user_id, name, phone, city, payer_type,
             tech_type, brand, ident_kind, ident_value, items, term, quality, images
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14::jsonb)
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
         RETURNING id
         """,
         *values,

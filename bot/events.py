@@ -29,7 +29,6 @@ class Event:
     kind: str  # start | message | callback
     user_id: int
     name: str
-    username: str | None
     text: str = ""
     images: tuple[Image, ...] = ()
     contact: Contact | None = None
@@ -131,7 +130,7 @@ def parse_update(update: dict, bot_token: str) -> Event | None:
         user = update.get("user") or {}
         if not user.get("user_id") or user.get("is_bot"):
             return None
-        return Event("start", int(user["user_id"]), display_name(user), user.get("username"))
+        return Event("start", int(user["user_id"]), display_name(user))
 
     if update_type == "message_callback":
         callback = update.get("callback") or {}
@@ -143,7 +142,6 @@ def parse_update(update: dict, bot_token: str) -> Event | None:
             "callback",
             int(user["user_id"]),
             display_name(user),
-            user.get("username"),
             callback_id=str(callback["callback_id"]),
             payload=str(callback.get("payload") or ""),
             message_mid=(message.get("body") or {}).get("mid"),
@@ -165,7 +163,6 @@ def parse_update(update: dict, bot_token: str) -> Event | None:
             kind,
             int(sender["user_id"]),
             display_name(sender),
-            sender.get("username"),
             text=text,
             images=images,
             contact=contact,

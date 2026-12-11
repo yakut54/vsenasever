@@ -10,9 +10,13 @@ IDENT_VALUE = "ident_value" # ввод VIN / кузова / серийного /
 PARAMS = "params"           # экран параметров КП
 CITY = "city"               # город доставки
 PHONE = "phone"             # телефон
-CONFIRM = "confirm"         # подтверждение сохранённого профиля
+REVIEW = "review"           # проверка всей заявки перед отправкой
+
+KNOWN_STATES = {
+    IDLE, PARTS, TECH_TYPE, BRAND, IDENT_KIND, IDENT_VALUE, PARAMS, CITY, PHONE, REVIEW,
+}
 
 # Шаги, чей текущий экран несёт inline-клавиатуру. Сообщение пользователя
 # снимает её: старые кнопки не должны оставаться активными в истории чата.
 # PARTS сюда не входит: там тот же экран перерисовывается на месте.
-KEYBOARD_STEPS = {IDLE, TECH_TYPE, BRAND, IDENT_KIND, PARAMS, CONFIRM, PHONE}
+KEYBOARD_STEPS = {IDLE, TECH_TYPE, BRAND, IDENT_KIND, PARAMS, PHONE, REVIEW}
