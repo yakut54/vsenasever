@@ -135,7 +135,9 @@ class Bot:
             return await self._city(event, conv)
         if state == states.PHONE:
             return await self._phone(event, conv)
-        # TECH_TYPE, BRAND, IDENT_KIND, REVIEW — только кнопки: подсказываем
+        if state == states.REVIEW:
+            return await self._review_message(event, conv)
+        # TECH_TYPE, BRAND, IDENT_KIND — только кнопки: подсказываем
         # и отдаём тот же набор кнопок новым сообщением ниже.
         await self._send(event.user_id, conv, texts.NUDGE, self._nudge_rows(state, conv))
 
@@ -148,8 +150,6 @@ class Bot:
             return keyboards.brand(conv["data"].get("tech_key") or "")
         if state == states.IDENT_KIND:
             return keyboards.ident_kind()
-        if state == states.REVIEW:
-            return keyboards.review()
         return None
 
     async def _from_idle(self, event: Event, conv: dict[str, Any]) -> None:
@@ -209,6 +209,26 @@ class Bot:
             conv,
             texts.params_screen(conv["data"], rejected),
             keyboards.params(conv["data"]),
+        )
+
+    async def _review_message(self, event: Event, conv: dict[str, Any]) -> None:
+        """На сводке текст и фото дополняют заявку, а не теряются.
+
+        Клиент может прислать номер детали или фото машины перед отправкой:
+        позиции и снимки попадают в черновик, сводка приходит заново.
+        """
+        if event.has_unsupported and not event.text and not event.images:
+            await self._send(event.user_id, conv, texts.UNSUPPORTED, keyboards.review())
+            return
+        used, rejected = self._absorb(event, conv)
+        if not used and not rejected:
+            await self._send(event.user_id, conv, texts.NUDGE, keyboards.review())
+            return
+        await self._send(
+            event.user_id,
+            conv,
+            texts.review_screen(conv["data"], rejected),
+            keyboards.review(),
         )
 
     async def _ident_value(self, event: Event, conv: dict[str, Any]) -> None:

@@ -152,7 +152,7 @@ def params_locked(data: dict[str, Any]) -> str:
     )
 
 
-def review_screen(data: dict[str, Any]) -> str:
+def review_screen(data: dict[str, Any], rejected: list[str] | None = None) -> str:
     items = data.get("items") or []
     photos = len(data.get("images") or [])
     preview = [f"• {clip(i, 100)}" for i in items[:5]]
@@ -162,18 +162,30 @@ def review_screen(data: dict[str, Any]) -> str:
         preview.append(
             "• текст не указан — менеджер посмотрит фото" if photos else "• пока пусто"
         )
-    return clip(
-        "Проверьте заявку перед отправкой:\n\n"
-        f"🚚 Техника: {data.get('tech_type') or 'не указана'}\n"
-        "🛠 Запчасти:\n" + "\n".join(preview) + "\n\n"
-        f"⏱ Срок: {data.get('term')}\n"
-        f"🎯 Качество: {data.get('quality')}\n"
-        f"💳 Плательщик: {data.get('payer')}\n"
-        f"🏙 Город: {data.get('city') or '—'}\n"
-        f"📱 Телефон: {data.get('phone') or '—'}\n\n"
+    lines = [
+        "Проверьте заявку перед отправкой:",
+        "",
+        f"🚚 Техника: {data.get('tech_type') or 'не указана'}",
+        "🛠 Запчасти:",
+        *preview,
+    ]
+    if photos:
+        lines.append(f"📷 Фото: {photos}")
+    lines += [
+        "",
+        f"⏱ Срок: {data.get('term')}",
+        f"🎯 Качество: {data.get('quality')}",
+        f"💳 Плательщик: {data.get('payer')}",
+        f"🏙 Город: {data.get('city') or '—'}",
+        f"📱 Телефон: {data.get('phone') or '—'}",
+        "",
         "Если всё верно — отправляйте: менеджер проверит наличие, "
-        "назовёт цену и сроки."
-    )
+        "назовёт цену и сроки.",
+    ]
+    text = "\n".join(lines)
+    if rejected:
+        text += f"\n\n{rejected_note(rejected)}"
+    return clip(text)
 
 
 def order_accepted(number: int, delivery_rub: int) -> str:

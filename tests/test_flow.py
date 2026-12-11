@@ -169,6 +169,13 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("parts|next")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAMS)
 
+    async def run_to_review(self):
+        await self.run_to_params()
+        await self.click("params|next")
+        await self.say("Иркутск")
+        await self.say("+79990001122")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.REVIEW)
+
     # --- сценарии ------------------------------------------------------
 
     async def test_quick_request_full_flow(self):
@@ -248,10 +255,45 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
 
     def test_junk_words_are_not_parts(self):
         junk = self.bot.settings.junk_words
-        for line in ("привет", "тест", "ок", "гавно", "да", "пошёл на хуй"):
+        for line in ("привет", "тест", "ок", "гавно", "да", "пошёл на хуй",
+                     "ехали", "поехали", "давай"):
             self.assertFalse(handlers._looks_like_part(line, junk), line)
         for line in ("Форсунка 4M51", "1234", "фильтр масляный", "колодки WVA 29087"):
             self.assertTrue(handlers._looks_like_part(line, junk), line)
+
+    async def test_photo_on_review_is_added_to_order(self):
+        await self.run_to_review()
+        await self.say("", images=[Image("tok9")])
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertEqual(conv["data"]["images"], ["tok9"])
+        review = self.fake_client.last_user_text()
+        self.assertIn("Проверьте заявку", review)
+        self.assertIn("Фото: 1", review)
+
+        await self.click("review|send")
+        order = self.fake_db.orders[0]
+        self.assertEqual(order["images"], ["tok9"])
+        card = next(m for m in self.fake_client.sent if m["chat_id"] == CHANNEL)
+        self.assertEqual(card["attachments"][0]["payload"]["token"], "tok9")
+
+    async def test_part_text_on_review_is_added(self):
+        await self.run_to_review()
+        await self.say("Тормозные колодки")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertEqual(conv["data"]["items"][-1], "Тормозные колодки")
+        self.assertIn("Тормозные колодки", self.fake_client.last_user_text())
+        self.assertIn("Проверьте заявку", self.fake_client.last_user_text())
+
+    async def test_junk_on_review_stays_on_review(self):
+        await self.run_to_review()
+        items_before = list(self.fake_db.convs[self.uid]["data"]["items"])
+        await self.say("тест")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertEqual(conv["data"]["items"], items_before)
+        self.assertIn("Не разобрал", self.fake_client.last_user_text())
 
     async def test_tech_branch_with_photos(self):
         await self.bot.handle({"update_type": "bot_started"}, self.start())
