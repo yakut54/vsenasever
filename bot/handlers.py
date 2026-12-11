@@ -662,8 +662,11 @@ class Bot:
             event.user_id,
             conv,
             texts.order_accepted(number, self.settings.delivery_irkutsk_rub),
-            None,
+            keyboards.after_order(),
         )
+        # Кнопки «Новая заявка» висят на сообщении о приёме: запоминаем его,
+        # чтобы нажатие сработало, даже если ниже уйдёт ещё сообщение об ошибке.
+        start_mid = conv["screen_mid"]
         if not delivered:
             await self._send(
                 event.user_id, conv, texts.CARD_DELIVERY_ERROR.format(number=number), None
@@ -676,7 +679,12 @@ class Bot:
             payer_type=order["payer_type"],
             consent=True,
         )
+        # Черновик заявки удаляем, но оставляем пустое состояние IDLE с id экрана
+        # финала: клиент может сразу начать новую заявку кнопкой или текстом.
         await db.reset_conversation(self.pool, event.user_id)
+        blank = self._blank_conv()
+        blank["screen_mid"] = start_mid
+        await self._save(event.user_id, blank)
         log.info("заявка №%s создана (доставка в канал: %s)", number, delivered)
 
     async def _deliver(self, order: dict[str, Any]) -> bool:

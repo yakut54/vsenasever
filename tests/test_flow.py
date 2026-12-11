@@ -209,7 +209,11 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Иркутск", review)
 
         await self.click("review|send")
-        self.assertNotIn(self.uid, self.fake_db.convs)
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.IDLE)
+        accepted = next(m for m in reversed(self.fake_client.sent) if m["user_id"] is not None)
+        self.assertEqual(conv["screen_mid"], accepted["mid"])
+        self.assertIn("inline_keyboard", accepted["attachments"][0]["type"])
 
         order = self.fake_db.orders[0]
         self.assertEqual(order["city"], "Иркутск")
@@ -385,7 +389,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Иркутск", review)
         await self.click("review|send")
         self.assertEqual(len(self.fake_db.orders), 1)
-        self.assertNotIn(self.uid, self.fake_db.convs)
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDLE)
 
     async def test_review_city_asks_city(self):
         self.fake_db.users[self.uid] = {"phone": "+79990001122", "city": "Иркутск",
@@ -822,6 +826,24 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.bot.handle({"update_type": "bot_started"}, self.start())
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDLE)
         self.assertEqual(self.fake_db.convs[self.uid]["data"], {})
+
+    async def test_new_request_button_after_order(self):
+        await self.run_to_params()
+        await self.click("params|next")
+        await self.say("Иркутск")
+        await self.say("+79990001122")
+        await self.click("review|send")
+
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.IDLE)
+        accepted = next(m for m in reversed(self.fake_client.sent) if m["user_id"] is not None)
+        buttons = accepted["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(buttons[0][0]["text"], "🆕 Новая заявка")
+        self.assertEqual(buttons[1][0]["text"], "🔍 Подбор по технике")
+
+        await self.click("start|quick")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
+        self.assertEqual(self.fake_client.answers[-1]["attachments"], [])
 
 
 class CardTests(unittest.TestCase):

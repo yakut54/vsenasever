@@ -100,6 +100,13 @@ def greeting() -> list[list[dict[str, Any]]]:
     ]
 
 
+def after_order() -> list[list[dict[str, Any]]]:
+    return [
+        [_step_button("start", "quick", "🆕 Новая заявка")],
+        [_step_button("start", "tech", "🔍 Подбор по технике")],
+    ]
+
+
 def tech_type() -> list[list[dict[str, Any]]]:
     rows = [[_step_button("tech", "set", label, key)] for key, label in TECH_OPTIONS]
     rows.append([_step_button("tech", "skip", "Пропустить")])
