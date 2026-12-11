@@ -527,7 +527,14 @@ class Bot:
         if action != "next":
             return await self._answer(event, conv, notify=texts.STALE)
         if not data["items"] and not data["images"]:
-            return await self._answer(event, conv, notify=texts.NOTHING_TO_SEND)
+            # Блокируем пустую заявку, но отвечаем видимо, а не только тостом:
+            # перерисовываем экран списка с подсказкой, кнопки остаются рабочими.
+            return await self._answer(
+                event,
+                conv,
+                text=f"{texts.parts_screen([], 0)}\n\n{texts.NOTHING_TO_SEND}",
+                rows=keyboards.parts(),
+            )
 
         conv["state"] = states.PARAMS
         self._init_params(data)

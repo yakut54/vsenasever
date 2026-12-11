@@ -442,7 +442,9 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
         await self.click("parts|next")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
-        self.assertEqual(self.fake_client.answers[-1]["notification"], texts.NOTHING_TO_SEND)
+        answer = self.fake_client.answers[-1]
+        self.assertIn(texts.NOTHING_TO_SEND, answer["text"])
+        self.assertEqual(answer["attachments"][0]["type"], "inline_keyboard")
 
     async def test_stale_button_ignored(self):
         await self.run_to_params()
