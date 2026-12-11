@@ -286,7 +286,7 @@ class Bot:
             return
         if text:
             data["ident_value"] = texts.clip(text, MAX_IDENT_LEN)
-            data.setdefault("ident_kind", "Идентификатор")
+            data.setdefault("ident_kind", "VIN / номер кузова")
             return await self._after_ident(event, conv)
         if absorb.used:
             # Фото сохранили в заявку, но VIN с него не читаем — честно просим текст.

@@ -537,7 +537,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|term")
         buttons = self.fake_client.answers[-1]["attachments"][0]["payload"]["buttons"]
         self.assertEqual(buttons[0][0]["text"], "🚚 Техника: не указана")
-        self.assertEqual(buttons[1][0]["text"], "🔖 Идентификатор: не указан")
+        self.assertEqual(buttons[1][0]["text"], "🚙 VIN / номер кузова: не указано")
         self.assertEqual(buttons[2][0]["text"], "⏱ Срок: 7–14 дней")
         self.assertEqual(buttons[3][0]["text"], "🎯 Качество: Оригинал / аналог")
         self.assertEqual(buttons[4][0]["text"], "💳 Плательщик: Физлицо")
@@ -556,7 +556,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conv["data"]["ident_kind"], "VIN")
         self.assertEqual(conv["data"]["ident_value"], "LZZ5BLSB9KA123456")
         buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
-        self.assertEqual(buttons[1][0]["text"], "🔖 VIN: LZZ5BLSB9KA123456")
+        self.assertEqual(buttons[1][0]["text"], "🚙 VIN: LZZ5BLSB9KA123456")
 
     async def test_ident_can_be_skipped_from_params(self):
         await self.run_to_params()
@@ -910,7 +910,7 @@ class CardTests(unittest.TestCase):
             [row[0]["text"] for row in rows[:5]],
             [
                 "🚚 Техника: Грузовые",
-                "🔖 Идентификатор: не указан",
+                "🚙 VIN / номер кузова: не указано",
                 "⏱ Срок: До 7 дней",
                 "🎯 Качество: Аналог",
                 "💳 Плательщик: Организация (безнал)",
@@ -922,7 +922,7 @@ class CardTests(unittest.TestCase):
         import keyboards
         rows = keyboards.params({})
         self.assertEqual(rows[0][0]["text"], "🚚 Техника: не указана")
-        self.assertEqual(rows[1][0]["text"], "🔖 Идентификатор: не указан")
+        self.assertEqual(rows[1][0]["text"], "🚙 VIN / номер кузова: не указано")
         self.assertEqual(rows[2][0]["text"], f"⏱ Срок: {keyboards.DEFAULTS['term']}")
         self.assertEqual(rows[3][0]["text"], f"🎯 Качество: {keyboards.DEFAULTS['quality']}")
         self.assertEqual(rows[4][0]["text"], f"💳 Плательщик: {keyboards.DEFAULTS['payer']}")

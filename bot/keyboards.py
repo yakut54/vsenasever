@@ -156,12 +156,12 @@ def clear_confirm() -> list[list[dict[str, Any]]]:
 
 def _ident_caption(current: dict[str, Any] | None) -> str:
     data = current or {}
-    kind = data.get("ident_kind") or "Идентификатор"
+    kind = data.get("ident_kind") or "VIN / номер кузова"
     value = data.get("ident_value")
     if not value:
-        return f"🔖 {kind}: не указан"
-    short = value if len(value) <= 24 else value[:23] + "…"
-    return f"🔖 {kind}: {short}"
+        return f"🚙 {kind}: не указано"
+    short = value if len(value) <= 22 else value[:21] + "…"
+    return f"🚙 {kind}: {short}"
 
 
 def params(current: dict[str, str]) -> list[list[dict[str, Any]]]:

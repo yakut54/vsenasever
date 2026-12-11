@@ -48,7 +48,14 @@ TECH_PROMPT = "Какая техника? Выберите вариант кно
 
 BRAND_PROMPT = "Уточните марку — или пропустите этот шаг."
 
-IDENT_PROMPT = "Как уточним деталь? Выберите способ ниже."
+IDENT_PROMPT = (
+    "Укажите машину, чтобы менеджер подобрал деталь точнее. Это необязательно.\n\n"
+    "VIN — 17 символов из документов или с шильдика.\n"
+    "Номер кузова — для кузовных деталей.\n"
+    "Серийный номер — для спецтехники.\n"
+    "Модель и год — например, «Howo 2019».\n\n"
+    "Не знаете — нажмите «Пропустить»."
+)
 
 IDENT_VALUE_PROMPTS = {
     "vin": "Пришлите VIN — текстом или фото шильдика. VIN — 17 символов, латиница и цифры.",
@@ -61,7 +68,7 @@ IDENT_PHOTO_UNREAD = """Фото сохранил в заявку, но номе
 
 Не знаете — нажмите «Пропустить»."""
 
-IDENT_SKIPPED = "Идентификатор: не указан"
+IDENT_SKIPPED = "VIN / номер кузова: не указано"
 
 IDENT_SKIP_WORDS = {"пропустить", "пропуск", "не знаю", "нет", "нету"}
 
@@ -214,7 +221,7 @@ def review_screen(
         f"🚚 Техника: {data.get('tech_type') or 'не указана'}",
     ]
     if data.get("ident_value"):
-        kind = data.get("ident_kind") or "Идентификатор"
+        kind = data.get("ident_kind") or "VIN / номер кузова"
         lines.append(f"🔖 {kind}: {clip(data['ident_value'], 120)}")
     lines += [
         "🛠 Запчасти:",
@@ -278,9 +285,8 @@ def order_card(order: dict[str, Any]) -> str:
         f"🚚 Техника: {tech}",
     ]
     if order.get("ident_value"):
-        lines.append(
-            f"🔖 {order.get('ident_kind') or 'Идентификатор'}: {clip(order['ident_value'], 200)}"
-        )
+        kind = order.get("ident_kind") or "VIN / номер кузова"
+        lines.append(f"🔖 {kind}: {clip(order['ident_value'], 200)}")
     lines += [
         "",
         f"⏱ Срок: {order.get('term') or '—'}",
