@@ -9,9 +9,16 @@ Python-бот (FastAPI) и PostgreSQL. Токен бота передаётся 
 ```
 docker-compose.yml       # caddy + bot + pg, наружу только 80/443
 Caddyfile                # automatic HTTPS, /webhook -> bot:8000
-bot/app.py               # POST /webhook (403 без секрета), GET /health
+bot/app.py               # POST /webhook (403 без секрета), GET /health, жизненный цикл
+bot/config.py            # настройки из .env с проверкой при старте
+bot/events.py            # разбор обновлений MAX (текст, фото, контакт, кнопки)
+bot/dispatcher.py        # фоновая обработка: очередь на пользователя, повтор после рестарта
+bot/db.py                # схема БД (автосоздание) и запросы
+bot/max_api.py           # клиент MAX API: таймауты, ретраи, лимиты скорости
+bot/handlers.py          # логика бота
 bot/subscribe.py         # подписка на вебхук с параметром secret
-bot/Dockerfile           # python:3.14-slim + CA Минцифры внутри образа
+bot/Dockerfile           # python:3.14-slim + CA Минцифры, запуск не от root
+tests/                   # unittest: python -m unittest discover -s tests
 scripts/install-ca.sh    # CA Минцифры в систему (для curl/host)
 certs/*.crt              # russian_trusted_root_ca, russian_trusted_sub_ca
 ```
@@ -90,6 +97,16 @@ docker exec -it pg psql -U maxbot -d maxbot -c "select count(*) as users from bo
 docker exec -it pg psql -U maxbot -d maxbot -c "select pg_size_pretty(pg_database_size('maxbot')) as db_size;"
 docker exec -it pg psql -U maxbot -d maxbot -c "select update_type, count(*) from updates group by 1 order by 2 desc;"
 ```
+
+## 6. Канал менеджеров (MANAGER_CHANNEL_ID)
+
+`chat_id` канала MAX не отдаёт запросом, он приходит только в событии `bot_added`.
+
+1. `docker compose exec bot python subscribe.py` (в подписке должен быть `bot_added`).
+2. В MAX добавьте бота в канал администратором с правом публикации.
+3. `docker compose logs bot | grep "бот добавлен"` покажет `chat_id`.
+   То же из БД: `docker exec -it pg psql -U maxbot -d maxbot -c "select * from chats;"`
+4. Впишите значение в `MANAGER_CHANNEL_ID` в `.env`, затем `docker compose up -d bot`.
 
 ## Локальный запуск (без TLS)
 

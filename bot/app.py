@@ -1,89 +1,99 @@
-"""MAX-бот: приём вебхуков и исходящие вызовы Bot API.
+"""MAX-бот приёма заявок на запчасти: HTTP-вход (вебхук) и жизненный цикл.
 
 Правила:
   * токен бота передаётся ТОЛЬКО в заголовке Authorization;
-  * TLS проверяется по системному хранилищу (в образ добавлены CA Минцифры РФ),
+  * TLS проверяется по системному хранилищу (в образ добавлены CA Минцифры),
     verify=False не используется нигде;
-  * входящий вебхук принимается только с верным заголовком
-    X-Max-Bot-Api-Secret, иначе 403.
+  * вебхук принимается только с верным X-Max-Bot-Api-Secret, иначе 403;
+  * на вебхук отвечаем 200 сразу после записи события в БД, обработка идёт фоном.
 """
 from __future__ import annotations
 
 import asyncio
 import hmac
-import json
-import os
-from contextlib import asynccontextmanager
+import logging
+from contextlib import asynccontextmanager, suppress
+from typing import Any
 
-import asyncpg
-import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-DATABASE_URL = os.environ["DATABASE_URL"]
-MAX_BOT_TOKEN = os.environ["MAX_BOT_TOKEN"]
-WEBHOOK_SECRET = os.environ["MAX_WEBHOOK_SECRET"]
-WEBHOOK_PATH = os.environ.get("MAX_WEBHOOK_PATH", "/webhook")
-MAX_API_BASE = os.environ.get("MAX_API_BASE", "https://platform-api2.max.ru/")
-CA_BUNDLE = os.environ.get("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt")
-ECHO_ENABLED = os.environ.get("ECHO_ENABLED", "false").lower() in {"1", "true", "yes"}
+import config
+import db
+from dispatcher import Dispatcher
+from events import event_id
+from handlers import Bot
+from max_api import MaxClient
 
-DDL = """
-CREATE TABLE IF NOT EXISTS bot_users (
-    user_id    BIGINT PRIMARY KEY,
-    name       TEXT,
-    username   TEXT,
-    first_seen TIMESTAMPTZ NOT NULL DEFAULT now(),
-    last_seen  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
+settings = config.load()
+logging.basicConfig(
+    level=settings.log_level,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("app")
 
-CREATE TABLE IF NOT EXISTS updates (
-    id          BIGSERIAL PRIMARY KEY,
-    update_id   TEXT NOT NULL UNIQUE,
-    update_type TEXT NOT NULL,
-    payload     JSONB NOT NULL,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-"""
-
-pool: asyncpg.Pool | None = None
+MAINTENANCE_INTERVAL_SEC = 3600
 
 
-def max_client() -> httpx.AsyncClient:
-    """Клиент Bot API: HTTPS с проверкой сертификата, токен только в заголовке."""
-    return httpx.AsyncClient(
-        base_url=MAX_API_BASE,
-        headers={"Authorization": MAX_BOT_TOKEN},
-        verify=CA_BUNDLE,
-        timeout=httpx.Timeout(10.0, connect=5.0),
-    )
+async def _maintenance(pool, cfg: config.Settings) -> None:
+    while True:
+        await asyncio.sleep(MAINTENANCE_INTERVAL_SEC)
+        try:
+            updates = await db.purge_old_updates(pool, cfg.updates_retention_days)
+            drafts = await db.purge_stale_conversations(pool, cfg.draft_ttl_hours)
+            log.info("очистка: updates=%d, черновиков=%d", updates, drafts)
+        except Exception:
+            log.exception("очистка не удалась")
 
 
 @asynccontextmanager
-async def lifespan(_: FastAPI):
-    global pool
-    pool = await asyncpg.create_pool(DATABASE_URL, min_size=1, max_size=5)
-    async with pool.acquire() as conn:
-        await conn.execute(DDL)
-    yield
-    await pool.close()
+async def lifespan(app: FastAPI):
+    pool = await db.connect(settings.database_url)
+    await db.init(pool)
+    client = MaxClient(settings)
+    bot = Bot(settings, pool, client)
+    dispatcher = Dispatcher(pool, settings.max_bot_token, bot.handle)
+    app.state.pool = pool
+    app.state.dispatcher = dispatcher
+
+    requeued = await dispatcher.requeue_unprocessed()
+    if requeued:
+        log.warning("подобрано необработанных событий после рестарта: %d", requeued)
+    if settings.manager_channel_id is None:
+        log.warning("MANAGER_CHANNEL_ID не задан: заявки некуда отправлять")
+    maintenance = asyncio.create_task(_maintenance(pool, settings), name="maintenance")
+
+    try:
+        yield
+    finally:
+        maintenance.cancel()
+        with suppress(asyncio.CancelledError):
+            await maintenance
+        await dispatcher.drain()
+        await client.aclose()
+        await pool.close()
 
 
-app = FastAPI(title="max-bot", lifespan=lifespan)
+app = FastAPI(title="max-bot", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 @app.get("/health")
-async def health() -> dict:
-    assert pool is not None
-    async with pool.acquire() as conn:
-        await conn.fetchval("SELECT 1")
+async def health(request: Request):
+    try:
+        await request.app.state.pool.fetchval("SELECT 1")
+    except Exception:
+        log.exception("health: база недоступна")
+        return JSONResponse({"status": "db_unavailable"}, status_code=503)
     return {"status": "ok"}
 
 
-@app.post(WEBHOOK_PATH)
+def _secret_ok(provided: str) -> bool:
+    return hmac.compare_digest(provided.encode(), settings.webhook_secret.encode())
+
+
+@app.post(settings.webhook_path)
 async def webhook(request: Request):
-    provided = request.headers.get("X-Max-Bot-Api-Secret", "")
-    if not hmac.compare_digest(provided, WEBHOOK_SECRET):
+    if not _secret_ok(request.headers.get("X-Max-Bot-Api-Secret", "")):
         return JSONResponse({"ok": False, "error": "bad secret"}, status_code=403)
 
     try:
@@ -92,111 +102,20 @@ async def webhook(request: Request):
         return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
 
     # MAX присылает один Update, но допускаем и пачку {"updates": [...]}
-    updates = body.get("updates") if isinstance(body, dict) else None
+    updates: Any = body.get("updates") if isinstance(body, dict) else None
     if not isinstance(updates, list):
         updates = [body]
 
+    pool = request.app.state.pool
+    dispatcher: Dispatcher = request.app.state.dispatcher
     for update in updates:
-        if isinstance(update, dict):
-            await _store(update)
-
+        if not isinstance(update, dict):
+            continue
+        key = event_id(update)
+        # Ошибка БД здесь -> 500 -> MAX повторит доставку (до 10 раз).
+        is_new = await db.store_update(
+            pool, key, str(update.get("update_type") or "unknown"), update
+        )
+        if is_new:
+            dispatcher.submit(key, update)
     return {"ok": True}
-
-
-def _event_id(update: dict) -> str:
-    """У MAX нет update_id: ключ дедупа — mid сообщения либо составной ключ события."""
-    message = update.get("message") or {}
-    if message.get("mid"):
-        return f"mid:{message['mid']}"
-    user = update.get("user") or {}
-    return "evt:{}:{}:{}:{}".format(
-        update.get("update_type"),
-        update.get("timestamp"),
-        update.get("chat_id"),
-        user.get("user_id"),
-    )
-
-
-async def _store(update: dict) -> None:
-    update_type = str(update.get("update_type") or "unknown")
-    assert pool is not None
-    async with pool.acquire() as conn:
-        await conn.execute(
-            """
-            INSERT INTO updates (update_id, update_type, payload)
-            VALUES ($1, $2, $3::jsonb)
-            ON CONFLICT (update_id) DO NOTHING
-            """,
-            _event_id(update),
-            update_type,
-            json.dumps(update, ensure_ascii=False, default=str),
-        )
-
-    if update_type == "message_created":
-        # Отвечаем MAX сразу (200), обработку делаем после ответа.
-        asyncio.create_task(_handle_message(update))
-    elif update_type == "bot_started":
-        asyncio.create_task(_save_user(update.get("user") or {}))
-
-
-async def _save_user(sender: dict) -> None:
-    user_id = sender.get("user_id")
-    if not user_id or sender.get("is_bot"):
-        return
-    name = " ".join(
-        part for part in (sender.get("first_name"), sender.get("last_name")) if part
-    ).strip() or sender.get("name") or "друг"
-    assert pool is not None
-    async with pool.acquire() as conn:
-        await conn.execute(
-            """
-            INSERT INTO bot_users (user_id, name, username)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (user_id) DO UPDATE
-               SET name = EXCLUDED.name,
-                   username = EXCLUDED.username,
-                   last_seen = now()
-            """,
-            int(user_id),
-            name,
-            sender.get("username"),
-        )
-
-
-async def _handle_message(update: dict) -> None:
-    try:
-        message = update.get("message") or {}
-        sender = message.get("sender") or {}
-        recipient = message.get("recipient") or {}
-
-        if sender.get("is_bot"):
-            return
-
-        user_id = sender.get("user_id")
-        name = " ".join(
-            part for part in (sender.get("first_name"), sender.get("last_name")) if part
-        ).strip() or sender.get("name") or "друг"
-        chat_id = recipient.get("chat_id")
-        chat_type = recipient.get("chat_type")
-
-        if user_id:
-            await _save_user(sender)
-
-        if ECHO_ENABLED and (user_id or chat_id):
-            # Максимум: в диалоге отвечаем на user_id, в чате/канале — на chat_id.
-            if chat_type == "dialog" or not chat_id:
-                params = {"user_id": user_id}
-            else:
-                params = {"chat_id": chat_id}
-
-            async with max_client() as client:
-                response = await client.post(
-                    "messages",
-                    params=params,
-                    json={"text": f"Привет, {name}!"},
-                )
-            if response.status_code >= 400:
-                print(f"MAX API {response.status_code}: {response.text[:500]}", flush=True)
-    except (httpx.HTTPError, asyncpg.PostgresError) as exc:
-        # Сбой ответа не должен ломать приём вебхуков.
-        print(f"handle_message failed: {exc!r}", flush=True)

@@ -11,7 +11,8 @@ COPY certs/russian_trusted_root_ca.crt certs/russian_trusted_sub_ca.crt /usr/loc
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && update-ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --no-create-home --uid 10001 bot
 
 WORKDIR /app
 
@@ -20,5 +21,9 @@ RUN pip install -r requirements.txt
 
 COPY bot/ .
 
+USER bot
+
 EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/health', timeout=4)"
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
