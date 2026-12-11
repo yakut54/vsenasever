@@ -5,3 +5,9 @@ __pycache__/
 .venv/
 data/
 *.tar.gz
+
+# Черновики ТЗ и переписки — не для репозитория.
+# Исключения важны: без них *.txt скроет requirements.txt.
+*.txt
+!requirements.txt
+!bot/requirements.txt

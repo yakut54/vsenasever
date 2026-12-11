@@ -35,7 +35,7 @@ log = logging.getLogger("app")
 MAINTENANCE_INTERVAL_SEC = 3600
 
 
-async def _maintenance(pool, cfg: config.Settings) -> None:
+async def _maintenance(bot: Bot, pool, cfg: config.Settings) -> None:
     while True:
         await asyncio.sleep(MAINTENANCE_INTERVAL_SEC)
         try:
@@ -44,6 +44,10 @@ async def _maintenance(pool, cfg: config.Settings) -> None:
             log.info("очистка: updates=%d, черновиков=%d", updates, drafts)
         except Exception:
             log.exception("очистка не удалась")
+        try:
+            await bot.retry_pending_orders()
+        except Exception:
+            log.exception("повторная доставка заявок не удалась")
 
 
 @asynccontextmanager
@@ -61,7 +65,7 @@ async def lifespan(app: FastAPI):
         log.warning("подобрано необработанных событий после рестарта: %d", requeued)
     if settings.manager_channel_id is None:
         log.warning("MANAGER_CHANNEL_ID не задан: заявки некуда отправлять")
-    maintenance = asyncio.create_task(_maintenance(pool, settings), name="maintenance")
+    maintenance = asyncio.create_task(_maintenance(bot, pool, settings), name="maintenance")
 
     try:
         yield

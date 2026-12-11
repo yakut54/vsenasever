@@ -1,17 +1,33 @@
-"""Бизнес-логика бота. Этап 1: фундамент (регистрация клиентов, учёт чатов и каналов)."""
+"""Логика диалога: приветствие → техника → список → параметры → город/контакт → заявка.
+
+Состояние живёт в БД (таблица conversations), поэтому перезапуск контейнера
+не ломает диалог. Кнопки несут только «шаг + действие»: актуальность шага
+проверяется по screen_mid, значение берётся из данных диалога.
+"""
 from __future__ import annotations
 
 import logging
+import re
+from datetime import UTC, datetime
 from typing import Any
 
 import asyncpg
 
 import db
+import keyboards
+import states
+import texts
 from config import Settings
-from events import Event
-from max_api import MaxClient
+from events import Event, normalize_phone
+from max_api import MaxApiError, MaxClient
 
 log = logging.getLogger("bot")
+
+CITY_RE = re.compile(r"^[А-Яа-яЁёA-Za-z][А-Яа-яЁёA-Za-z\-\s.]{1,59}$")
+MAX_STORED_PHOTOS = 30
+MAX_PHOTOS_IN_CARD = 12
+MAX_IDENT_LEN = 200
+MAX_ITEM_LEN = 500
 
 
 class Bot:
@@ -20,25 +36,29 @@ class Bot:
         self.pool = pool
         self.client = client
 
+    # --- вход --------------------------------------------------------------
+
     async def handle(self, update: dict[str, Any], event: Event | None) -> None:
         update_type = update.get("update_type")
-
         if update_type == "bot_added":
-            await self._on_bot_added(update)
-            return
+            return await self._on_bot_added(update)
         if update_type == "bot_removed":
-            chat_id = update.get("chat_id")
-            if chat_id:
-                await db.delete_chat(self.pool, int(chat_id))
-                log.info("бот удалён из чата %s", chat_id)
-            return
-
+            return await self._on_bot_removed(update)
         if event is None:
             log.debug("событие %s не обрабатывается", update_type)
             return
 
         await db.upsert_user(self.pool, event.user_id, event.name, event.username)
-        log.info("событие %s от пользователя %s", event.kind, event.user_id)
+        if event.kind == "start":
+            return await self._start(event)
+
+        conv = await db.get_conversation(self.pool, event.user_id)
+        if event.kind == "callback":
+            if conv is None:
+                await self._answer(event, self._blank_conv(), notify=texts.STALE)
+                return await self._start(event)
+            return await self._on_callback(event, conv)
+        return await self._on_message(event, conv or self._blank_conv())
 
     async def _on_bot_added(self, update: dict[str, Any]) -> None:
         chat_id = update.get("chat_id")
@@ -51,9 +71,524 @@ class Bot:
             bool(update.get("is_channel")),
             int(user["user_id"]) if user.get("user_id") else None,
         )
-        # Это значение нужно положить в MANAGER_CHANNEL_ID (.env)
         log.warning(
-            "бот добавлен в %s: chat_id=%s",
+            "бот добавлен в %s: chat_id=%s (это значение нужно в MANAGER_CHANNEL_ID)",
             "канал" if update.get("is_channel") else "чат",
             chat_id,
         )
+
+    async def _on_bot_removed(self, update: dict[str, Any]) -> None:
+        chat_id = update.get("chat_id")
+        if chat_id:
+            await db.delete_chat(self.pool, int(chat_id))
+            log.info("бот удалён из чата %s", chat_id)
+
+    # --- сообщения ---------------------------------------------------------
+
+    async def _on_message(self, event: Event, conv: dict[str, Any]) -> None:
+        state = conv["state"]
+        if state == states.IDLE:
+            return await self._from_idle(event, conv)
+        if state == states.PARTS:
+            return await self._collect_parts(event, conv)
+        if state == states.IDENT_VALUE:
+            return await self._ident_value(event, conv)
+        if state == states.PARAMS:
+            return await self._append_parts(event, conv)
+        if state == states.CITY:
+            return await self._city(event, conv)
+        if state == states.PHONE:
+            return await self._phone(event, conv)
+        # TECH_TYPE, BRAND, IDENT_KIND, CONFIRM — только кнопки
+        await self._send(event.user_id, conv, texts.NUDGE, None)
+
+    async def _from_idle(self, event: Event, conv: dict[str, Any]) -> None:
+        """Пользователь сразу написал текст или прислал фото: это и есть список."""
+        conv["data"] = self._blank_data()
+        _ = self._absorb(event, conv)
+        if not conv["data"]["items"] and not conv["data"]["images"]:
+            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            return
+        conv["state"] = states.PARAMS
+        await self._send(
+            event.user_id,
+            conv,
+            texts.params_screen(conv["data"]),
+            keyboards.params(conv["data"]),
+        )
+
+    async def _collect_parts(self, event: Event, conv: dict[str, Any]) -> None:
+        if not self._absorb(event, conv):
+            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            return
+        data = conv["data"]
+        await self._edit(
+            event.user_id,
+            conv,
+            texts.parts_screen(data["items"], len(data["images"])),
+            keyboards.parts(),
+        )
+
+    async def _append_parts(self, event: Event, conv: dict[str, Any]) -> None:
+        """На экране параметров текст и фото дополняют список, а не сбивают шаг."""
+        if not self._absorb(event, conv):
+            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            return
+        await self._edit(
+            event.user_id,
+            conv,
+            texts.params_screen(conv["data"]),
+            keyboards.params(conv["data"]),
+        )
+
+    async def _ident_value(self, event: Event, conv: dict[str, Any]) -> None:
+        data = conv["data"]
+        used = False
+        if event.images:
+            used = self._absorb(event, conv)
+        if event.text:
+            data["ident_value"] = texts.clip(event.text, MAX_IDENT_LEN)
+            used = True
+        if not used:
+            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            return
+        conv["state"] = states.PARTS
+        await self._send(event.user_id, conv, texts.PARTS_PROMPT, keyboards.parts())
+
+    async def _city(self, event: Event, conv: dict[str, Any]) -> None:
+        city = " ".join(event.text.split())
+        if not CITY_RE.match(city):
+            await self._send(event.user_id, conv, texts.CITY_INVALID, None)
+            return
+        conv["data"]["city"] = city
+        await db.save_profile(self.pool, event.user_id, city=city)
+        await self._ask_phone(event.user_id, conv)
+
+    async def _phone(self, event: Event, conv: dict[str, Any]) -> None:
+        phone = None
+        verified = False
+        if event.contact is not None:
+            phone = event.contact.phone
+            verified = event.contact.verified
+        elif event.text:
+            phone = normalize_phone(event.text)
+        if not phone:
+            await self._send(event.user_id, conv, texts.PHONE_INVALID, keyboards.phone())
+            return
+
+        conv["data"]["phone"] = phone
+        await db.save_profile(self.pool, event.user_id, phone=phone, consent=True)
+        if not verified:
+            log.info("телефон введён вручную (без подтверждения MAX) у %s", event.user_id)
+        await self._finalize(event, conv)
+
+    # --- кнопки ------------------------------------------------------------
+
+    async def _on_callback(self, event: Event, conv: dict[str, Any]) -> None:
+        step, action, value = keyboards.parse_payload(event.payload)
+        if event.message_mid and conv["screen_mid"] and event.message_mid != conv["screen_mid"]:
+            return await self._answer(event, conv, notify=texts.STALE)
+        if not self._step_matches(step, conv["state"]):
+            return await self._answer(event, conv, notify=texts.STALE)
+
+        if step == "start" and action == "quick":
+            return await self._quick(event, conv)
+        if step == "start" and action == "tech":
+            return await self._pick_tech(event, conv)
+        if step == "tech":
+            return await self._tech(event, conv, action, value)
+        if step == "brand":
+            return await self._brand(event, conv, action, value)
+        if step == "ident":
+            return await self._ident(event, conv, action, value)
+        if step == "parts":
+            return await self._parts(event, conv, action)
+        if step == "params":
+            return await self._params(event, conv, action)
+        if step == "confirm":
+            return await self._confirm(event, conv, action)
+        return await self._answer(event, conv, notify=texts.STALE)
+
+    @staticmethod
+    def _step_matches(step: str, state: str) -> bool:
+        return {
+            "start": states.IDLE,
+            "tech": states.TECH_TYPE,
+            "brand": states.BRAND,
+            "ident": states.IDENT_KIND,
+            "parts": states.PARTS,
+            "params": states.PARAMS,
+            "confirm": states.CONFIRM,
+        }.get(step) == state
+
+    async def _quick(self, event: Event, conv: dict[str, Any]) -> None:
+        conv["data"] = self._blank_data()
+        conv["state"] = states.PARTS
+        await self._answer(event, conv, rows=[])
+        await self._send(event.user_id, conv, texts.QUICK_PROMPT, keyboards.parts())
+
+    async def _pick_tech(self, event: Event, conv: dict[str, Any]) -> None:
+        conv["state"] = states.TECH_TYPE
+        await self._answer(event, conv, rows=[])
+        await self._send(event.user_id, conv, texts.TECH_PROMPT, keyboards.tech_type())
+
+    async def _tech(
+        self, event: Event, conv: dict[str, Any], action: str, value: str
+    ) -> None:
+        data = conv["data"]
+        if action == "skip":
+            data.pop("tech_type", None)
+            data.pop("tech_key", None)
+            data.pop("brand", None)
+            await self._answer(event, conv, text="Тип техники: не указан", rows=[])
+            return await self._ask_ident(event, conv)
+
+        label = keyboards.option_label(keyboards.TECH_OPTIONS, value)
+        if label is None:
+            return await self._answer(event, conv, notify=texts.STALE)
+
+        data["tech_type"] = label
+        data["tech_key"] = value
+        data.pop("brand", None)
+        await self._answer(event, conv, text=f"Тип техники: {label}", rows=[])
+        if value == "car":
+            # Для легковых марка не нужна: VIN и так всё скажет.
+            return await self._ask_ident(event, conv)
+        conv["state"] = states.BRAND
+        await self._send(event.user_id, conv, texts.BRAND_PROMPT, keyboards.brand(value))
+
+    async def _brand(
+        self, event: Event, conv: dict[str, Any], action: str, value: str
+    ) -> None:
+        data = conv["data"]
+        if action == "skip":
+            data.pop("brand", None)
+            await self._answer(event, conv, text="Марка: не указана", rows=[])
+        else:
+            options = keyboards.BRAND_OPTIONS.get(data.get("tech_key") or "", [])
+            label = keyboards.option_label(options, value)
+            if label is None:
+                return await self._answer(event, conv, notify=texts.STALE)
+            data["brand"] = label
+            await self._answer(event, conv, text=f"Марка: {label}", rows=[])
+        return await self._ask_ident(event, conv)
+
+    async def _ask_ident(self, event: Event, conv: dict[str, Any]) -> None:
+        conv["state"] = states.IDENT_KIND
+        await self._send(event.user_id, conv, texts.IDENT_PROMPT, keyboards.ident_kind())
+
+    async def _ident(
+        self, event: Event, conv: dict[str, Any], action: str, value: str
+    ) -> None:
+        data = conv["data"]
+        if action == "skip":
+            data.pop("ident_kind", None)
+            data.pop("ident_value", None)
+            await self._answer(event, conv, text="Идентификатор: пропущен", rows=[])
+            return await self._ask_parts(event, conv)
+
+        label = keyboards.option_label(keyboards.IDENT_OPTIONS, value)
+        if label is None:
+            return await self._answer(event, conv, notify=texts.STALE)
+
+        data["ident_kind"] = label
+        await self._answer(event, conv, text=f"Идентификатор: {label}", rows=[])
+        conv["state"] = states.IDENT_VALUE
+        prompt = texts.IDENT_VALUE_PROMPTS.get(value, texts.IDENT_PROMPT)
+        await self._send(event.user_id, conv, prompt, None)
+
+    async def _ask_parts(self, event: Event, conv: dict[str, Any]) -> None:
+        conv["state"] = states.PARTS
+        await self._send(event.user_id, conv, texts.PARTS_PROMPT, keyboards.parts())
+
+    async def _parts(self, event: Event, conv: dict[str, Any], action: str) -> None:
+        data = conv["data"]
+        if action == "clear":
+            data["items"] = []
+            data["images"] = []
+            return await self._answer(
+                event,
+                conv,
+                text=texts.parts_screen([], 0),
+                rows=keyboards.parts(),
+            )
+        if action != "next":
+            return await self._answer(event, conv, notify=texts.STALE)
+        if not data["items"] and not data["images"]:
+            return await self._answer(event, conv, notify=texts.NOTHING_TO_SEND)
+
+        conv["state"] = states.PARAMS
+        self._init_params(data)
+        await self._answer(
+            event, conv, text=texts.parts_locked(len(data["items"]), len(data["images"])), rows=[]
+        )
+        await self._send(
+            event.user_id, conv, texts.params_screen(data), keyboards.params(data)
+        )
+
+    async def _params(
+        self, event: Event, conv: dict[str, Any], action: str
+    ) -> None:
+        data = conv["data"]
+        if action == "next":
+            await self._answer(event, conv, text=texts.params_locked(data), rows=[])
+            return await self._after_params(event, conv)
+        if action not in keyboards.DEFAULTS:
+            return await self._answer(event, conv, notify=texts.STALE)
+
+        data[action] = keyboards.cycle(action, data.get(action) or keyboards.DEFAULTS[action])
+        await self._answer(
+            event, conv, text=texts.params_screen(data), rows=keyboards.params(data)
+        )
+
+    async def _after_params(self, event: Event, conv: dict[str, Any]) -> None:
+        data = conv["data"]
+        await db.save_profile(self.pool, event.user_id, payer_type=data.get("payer"))
+        profile = await db.get_profile(self.pool, event.user_id) or {}
+        city = data.get("city") or profile.get("city")
+        phone = data.get("phone") or profile.get("phone")
+
+        if city and phone:
+            conv["state"] = states.CONFIRM
+            await self._send(
+                event.user_id,
+                conv,
+                texts.confirm_profile(city, phone),
+                keyboards.confirm(),
+            )
+            return
+        if not city:
+            conv["state"] = states.CITY
+            await self._send(event.user_id, conv, texts.CITY_PROMPT, None)
+            return
+        data["city"] = city
+        await self._ask_phone(event.user_id, conv)
+
+    async def _ask_phone(self, user_id: int, conv: dict[str, Any]) -> None:
+        conv["state"] = states.PHONE
+        await self._send(user_id, conv, texts.PHONE_PROMPT, keyboards.phone())
+
+    async def _confirm(
+        self, event: Event, conv: dict[str, Any], action: str
+    ) -> None:
+        if action == "ok":
+            await self._answer(event, conv, rows=[])
+            return await self._finalize(event, conv)
+        if action == "edit":
+            conv["state"] = states.CITY
+            await self._answer(event, conv, rows=[])
+            return await self._send(event.user_id, conv, texts.CITY_PROMPT, None)
+        return await self._answer(event, conv, notify=texts.STALE)
+
+    # --- финал -------------------------------------------------------------
+
+    async def _finalize(self, event: Event, conv: dict[str, Any]) -> None:
+        data = conv["data"]
+        profile = await db.get_profile(self.pool, event.user_id) or {}
+        order = {
+            "user_id": event.user_id,
+            "name": event.name,
+            "username": event.username,
+            "phone": data.get("phone") or profile.get("phone"),
+            "city": data.get("city") or profile.get("city"),
+            "payer_type": data.get("payer"),
+            "tech_type": data.get("tech_type"),
+            "brand": data.get("brand"),
+            "ident_kind": data.get("ident_kind"),
+            "ident_value": data.get("ident_value"),
+            "items": "\n".join(data.get("items") or []),
+            "term": data.get("term"),
+            "quality": data.get("quality"),
+            "images": (data.get("images") or [])[:MAX_STORED_PHOTOS],
+        }
+        number = await db.create_order(self.pool, order)
+        order["id"] = number
+        order["created_at"] = datetime.now(UTC)
+
+        delivered = await self._deliver(order)
+        await self._send(
+            event.user_id,
+            conv,
+            texts.order_accepted(number, self.settings.delivery_irkutsk_rub),
+            None,
+        )
+        if not delivered:
+            await self._send(
+                event.user_id, conv, texts.CARD_DELIVERY_ERROR.format(number=number), None
+            )
+        await db.save_profile(
+            self.pool,
+            event.user_id,
+            city=order["city"],
+            phone=order["phone"],
+            payer_type=order["payer_type"],
+            consent=True,
+        )
+        await db.reset_conversation(self.pool, event.user_id)
+        log.info("заявка №%s создана (доставка в канал: %s)", number, delivered)
+
+    async def _deliver(self, order: dict[str, Any]) -> bool:
+        channel = self.settings.manager_channel_id
+        if channel is None:
+            log.warning("MANAGER_CHANNEL_ID не задан: заявка №%s сохранена без отправки",
+                        order["id"])
+            return False
+        tokens = (order.get("images") or [])[:MAX_PHOTOS_IN_CARD]
+        attachments = [{"type": "image", "payload": {"token": t}} for t in tokens]
+        card = texts.order_card(order)
+        try:
+            mid = await self.client.send_message(
+                chat_id=channel, text=card, attachments=attachments or None
+            )
+        except MaxApiError as exc:
+            # Отказ на уровне запроса (4xx, кроме 429): сеть и 5xx лечим повтором,
+            # а фото в карточке — необязательны, карточка важнее вложений.
+            client_error = exc.status != 0 and exc.status != 429 and exc.status < 500
+            if not attachments or not client_error:
+                await db.mark_order_error(self.pool, int(order["id"]), repr(exc))
+                log.error("заявка №%s не доставлена в канал: %s", order["id"], exc)
+                return False
+            # Токен фото клиента не принят в канале: карточка важнее вложений.
+            log.error(
+                "заявка №%s: фото не прикрепились (%s), отправляю карточку без фото",
+                order["id"], exc,
+            )
+            try:
+                mid = await self.client.send_message(
+                    chat_id=channel,
+                    text=card + f"\n\n📷 Фото в диалоге с клиентом: {len(tokens)}",
+                    attachments=None,
+                )
+            except Exception as retry_exc:
+                await db.mark_order_error(self.pool, int(order["id"]), repr(retry_exc))
+                log.error("заявка №%s не доставлена в канал: %s", order["id"], retry_exc)
+                return False
+        except Exception as exc:  # заявка уже в БД: доставим повтором, клиент не пострадает
+            await db.mark_order_error(self.pool, int(order["id"]), repr(exc))
+            log.error("заявка №%s не доставлена в канал: %s", order["id"], exc)
+            return False
+        await db.mark_order_delivered(self.pool, int(order["id"]), channel, mid)
+        log.info("заявка №%s отправлена в канал %s", order["id"], channel)
+        return True
+
+    async def retry_pending_orders(self, limit: int = 20, max_age_days: int = 3) -> int:
+        """Повторная отправка заявок, не дошедших до канала в момент создания."""
+        delivered = 0
+        for order in await db.pending_orders(self.pool, limit, max_age_days):
+            try:
+                if await self._deliver(order):
+                    delivered += 1
+            except Exception:
+                log.exception("повторная отправка заявки №%s не удалась", order.get("id"))
+        if delivered:
+            log.info("повторно доставлено заявок: %d", delivered)
+        return delivered
+
+    # --- служебное ---------------------------------------------------------
+
+    async def _start(self, event: Event) -> None:
+        await db.reset_conversation(self.pool, event.user_id)
+        conv = self._blank_conv()
+        await self._send(event.user_id, conv, texts.greeting(self.settings.delivery_irkutsk_rub),
+                         keyboards.greeting())
+
+    async def _send(
+        self,
+        user_id: int,
+        conv: dict[str, Any],
+        text: str,
+        rows: list[list[dict[str, Any]]] | None,
+    ) -> None:
+        mid = await self.client.send_message(
+            user_id=user_id, text=text, attachments=keyboards.attachment(rows)
+        )
+        conv["screen_mid"] = mid
+        await self._save(user_id, conv)
+
+    async def _edit(
+        self,
+        user_id: int,
+        conv: dict[str, Any],
+        text: str,
+        rows: list[list[dict[str, Any]]] | None,
+    ) -> None:
+        mid = conv.get("screen_mid")
+        if not mid:
+            return await self._send(user_id, conv, text, rows)
+        try:
+            await self.client.edit_message(
+                mid, text=text, attachments=keyboards.attachment(rows)
+            )
+        except MaxApiError as exc:
+            log.warning("экран не обновлён (%s), отправляю новым сообщением", exc)
+            return await self._send(user_id, conv, text, rows)
+        await self._save(user_id, conv)
+
+    async def _answer(
+        self,
+        event: Event,
+        conv: dict[str, Any],
+        *,
+        text: str | None = None,
+        rows: list[list[dict[str, Any]]] | None = None,
+        notify: str | None = None,
+    ) -> None:
+        """Обновляет сообщение с нажатой кнопкой (rows=[] убирает клавиатуру)."""
+        attachments: list[dict[str, Any]] | None = None
+        if rows is not None:
+            attachments = [] if not rows else keyboards.attachment(rows)
+        try:
+            await self.client.answer_callback(
+                event.callback_id or "",
+                text=text,
+                attachments=attachments,
+                notification=notify,
+            )
+        except MaxApiError as exc:
+            log.warning("ответ на нажатие не отправлен: %s", exc)
+        # Данные шага меняются до отрисовки: сохраняем, иначе следующее событие
+        # прочитает из БД старое состояние.
+        await self._save(event.user_id, conv)
+
+    async def _save(self, user_id: int, conv: dict[str, Any]) -> None:
+        await db.save_conversation(
+            self.pool, user_id, conv["state"], conv["data"], conv.get("screen_mid")
+        )
+
+    @staticmethod
+    def _blank_conv() -> dict[str, Any]:
+        return {"state": states.IDLE, "data": {}, "screen_mid": None}
+
+    @staticmethod
+    def _blank_data() -> dict[str, Any]:
+        return {
+            "items": [],
+            "images": [],
+            "term": keyboards.DEFAULTS["term"],
+            "quality": keyboards.DEFAULTS["quality"],
+            "payer": keyboards.DEFAULTS["payer"],
+        }
+
+    @staticmethod
+    def _init_params(data: dict[str, Any]) -> None:
+        for name, default in keyboards.DEFAULTS.items():
+            data.setdefault(name, default)
+
+    def _absorb(self, event: Event, conv: dict[str, Any]) -> bool:
+        data = conv["data"]
+        data.setdefault("items", [])
+        data.setdefault("images", [])
+        used = False
+        if event.text:
+            for line in event.text.splitlines():
+                line = line.strip(" -•\t")
+                if line:
+                    data["items"].append(texts.clip(line, MAX_ITEM_LEN))
+            used = bool(event.text.strip())
+        for image in event.images:
+            if len(data["images"]) >= MAX_STORED_PHOTOS:
+                log.info("лимит фото (%d) достигнут у %s", MAX_STORED_PHOTOS, event.user_id)
+                break
+            data["images"].append(image.token)
+            used = True
+        return used
