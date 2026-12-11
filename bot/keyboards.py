@@ -134,19 +134,31 @@ def parts() -> list[list[dict[str, Any]]]:
     ]
 
 
+def _ident_caption(current: dict[str, Any] | None) -> str:
+    value = (current or {}).get("ident_value")
+    if not value:
+        return "🔖 Идентификатор: не указан"
+    short = value if len(value) <= 24 else value[:23] + "…"
+    return f"🔖 Идентификатор: {short}"
+
+
 def params(current: dict[str, str]) -> list[list[dict[str, Any]]]:
     rows: list[list[dict[str, Any]]] = []
     for name, label in PARAM_LABELS.items():
         value = current.get(name) or DEFAULTS[name] or "не указана"
         rows.append([_step_button("params", name, f"{label}: {value}")])
+        if name == "tech_type":
+            # VIN/кузов необязателен: быстрый вход не должен тормозить заявку.
+            rows.append([_step_button("params", "ident", _ident_caption(current))])
     rows.append([_step_button("params", "next", "✅ Далее (город и контакт)")])
     return rows
 
 
-def review() -> list[list[dict[str, Any]]]:
+def review(current: dict[str, Any] | None = None) -> list[list[dict[str, Any]]]:
     return [
         [_step_button("review", "send", "✅ Отправить заявку")],
         [_step_button("review", "parts", "✏️ Изменить список")],
+        [_step_button("review", "ident", _ident_caption(current))],
         [_step_button("review", "city", "🏙 Город")],
         [_step_button("review", "phone", "📱 Телефон")],
     ]

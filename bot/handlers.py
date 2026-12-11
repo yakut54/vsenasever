@@ -224,22 +224,30 @@ class Bot:
         позиции и снимки попадают в черновик, сводка приходит заново.
         """
         if event.has_unsupported and not event.text and not event.images:
-            await self._send(event.user_id, conv, texts.UNSUPPORTED, keyboards.review())
+            await self._send(
+                event.user_id, conv, texts.UNSUPPORTED, keyboards.review(conv["data"])
+            )
             return
         used, rejected = self._absorb(event, conv)
         if not used and not rejected:
-            await self._send(event.user_id, conv, texts.NUDGE, keyboards.review())
+            await self._send(
+                event.user_id, conv, texts.NUDGE, keyboards.review(conv["data"])
+            )
             return
         await self._send(
             event.user_id,
             conv,
             texts.review_screen(conv["data"], rejected),
-            keyboards.review(),
+            keyboards.review(conv["data"]),
         )
 
     async def _ident_value(self, event: Event, conv: dict[str, Any]) -> None:
         data = conv["data"]
         text = " ".join(event.text.split())
+        if text and text.lower().strip(" .!") in texts.IDENT_SKIP_WORDS:
+            data.pop("ident_value", None)
+            data.pop("ident_kind", None)
+            return await self._after_ident(event, conv)
         if text and not _looks_like_part(text, self.settings.junk_words):
             await self._send(event.user_id, conv, texts.IDENT_INVALID, None)
             return
@@ -248,10 +256,28 @@ class Bot:
             used, _ = self._absorb(event, conv)
         if text:
             data["ident_value"] = texts.clip(text, MAX_IDENT_LEN)
+            data.setdefault("ident_kind", "Идентификатор")
             used = True
         if not used:
             await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
             return
+        await self._after_ident(event, conv)
+
+    async def _after_ident(self, event: Event, conv: dict[str, Any]) -> None:
+        """Возвращает на шаг, откуда пришли за идентификатором."""
+        data = conv["data"]
+        back = data.pop("ident_back", None)
+        if back == "params":
+            conv["state"] = states.PARAMS
+            await self._send(
+                event.user_id,
+                conv,
+                texts.params_screen(data),
+                keyboards.params(data),
+            )
+            return
+        if back == "review":
+            return await self._review(event.user_id, conv)
         conv["state"] = states.PARTS
         await self._send(event.user_id, conv, texts.PARTS_PROMPT, keyboards.parts())
 
@@ -439,6 +465,11 @@ class Bot:
         if action == "next":
             await self._answer(event, conv, text=texts.params_locked(data), rows=[])
             return await self._after_params(event, conv)
+        if action == "ident":
+            data["ident_back"] = "params"
+            conv["state"] = states.IDENT_VALUE
+            await self._answer(event, conv, rows=[])
+            return await self._send(event.user_id, conv, texts.IDENT_ASK, None)
         if action not in keyboards.DEFAULTS:
             return await self._answer(event, conv, notify=texts.STALE)
 
@@ -475,7 +506,10 @@ class Bot:
         """Единый экран проверки заявки перед отправкой в канал."""
         conv["state"] = states.REVIEW
         await self._send(
-            user_id, conv, texts.review_screen(conv["data"]), keyboards.review()
+            user_id,
+            conv,
+            texts.review_screen(conv["data"]),
+            keyboards.review(conv["data"]),
         )
 
     async def _review_action(
@@ -494,6 +528,11 @@ class Bot:
                 texts.parts_screen(data["items"], len(data["images"])),
                 keyboards.parts(),
             )
+        if action == "ident":
+            conv["data"]["ident_back"] = "review"
+            conv["state"] = states.IDENT_VALUE
+            await self._answer(event, conv, rows=[])
+            return await self._send(event.user_id, conv, texts.IDENT_ASK, None)
         if action == "city":
             conv["state"] = states.CITY
             await self._answer(event, conv, rows=[])

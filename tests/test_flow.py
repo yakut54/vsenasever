@@ -227,6 +227,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Техника: Грузовые", card["text"])
 
         self.assertIn(f"Заявка №{order['id']} принята", self.fake_client.last_user_text())
+        self.assertIn("оформить ещё одну заявку", self.fake_client.last_user_text())
+        self.assertNotIn("ответьте на это сообщение", self.fake_client.last_user_text())
         self.assertEqual(self.fake_db.users[self.uid]["consent_at"], "yes")
 
     async def test_direct_message_from_idle_shows_list(self):
@@ -257,7 +259,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     def test_junk_words_are_not_parts(self):
         junk = self.bot.settings.junk_words
         for line in ("привет", "тест", "ок", "гавно", "да", "пошёл на хуй",
-                     "ехали", "поехали", "давай"):
+                     "ехали", "поехали", "давай", "изменить", "отменить"):
             self.assertFalse(handlers._looks_like_part(line, junk), line)
         for line in ("Форсунка 4M51", "1234", "фильтр масляный", "колодки WVA 29087"):
             self.assertTrue(handlers._looks_like_part(line, junk), line)
@@ -328,6 +330,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|next")
         await self.say("Усть-Кут")
         await self.say("89990001122")
+        # VIN из ветки подбора виден на экране проверки до отправки.
+        self.assertIn("VIN: LZZ5BLSB9KA123456", self.fake_client.last_user_text())
         await self.click("review|send")
 
         order = self.fake_db.orders[0]
@@ -523,9 +527,47 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|term")
         buttons = self.fake_client.answers[-1]["attachments"][0]["payload"]["buttons"]
         self.assertEqual(buttons[0][0]["text"], "🚚 Техника: не указана")
-        self.assertEqual(buttons[1][0]["text"], "⏱ Срок: 7–14 дней")
-        self.assertEqual(buttons[2][0]["text"], "🎯 Качество: Оригинал / аналог")
-        self.assertEqual(buttons[3][0]["text"], "💳 Плательщик: Физлицо")
+        self.assertEqual(buttons[1][0]["text"], "🔖 Идентификатор: не указан")
+        self.assertEqual(buttons[2][0]["text"], "⏱ Срок: 7–14 дней")
+        self.assertEqual(buttons[3][0]["text"], "🎯 Качество: Оригинал / аналог")
+        self.assertEqual(buttons[4][0]["text"], "💳 Плательщик: Физлицо")
+
+    async def test_ident_from_params_returns_to_params(self):
+        await self.run_to_params()
+        await self.click("params|ident")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
+        self.assertEqual(self.fake_client.last_user_text(), texts.IDENT_ASK)
+
+        await self.say("LZZ5BLSB9KA123456")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARAMS)
+        self.assertEqual(conv["data"]["ident_value"], "LZZ5BLSB9KA123456")
+        buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(
+            buttons[1][0]["text"], "🔖 Идентификатор: LZZ5BLSB9KA123456"
+        )
+
+    async def test_ident_can_be_skipped_from_params(self):
+        await self.run_to_params()
+        await self.click("params|ident")
+        await self.say("пропустить")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARAMS)
+        self.assertNotIn("ident_value", conv["data"])
+
+    async def test_ident_from_review_returns_to_review(self):
+        await self.run_to_review()
+        await self.click("review|ident")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
+        await self.say("XTA21099K01234567")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        review = self.fake_client.last_user_text()
+        self.assertIn("XTA21099K01234567", review)
+        self.assertIn("Идентификатор", review)
+
+        await self.click("review|send")
+        self.assertEqual(self.fake_db.orders[0]["ident_value"], "XTA21099K01234567")
 
     async def test_contact_removes_phone_button_from_history(self):
         await self.run_to_params()
@@ -690,33 +732,47 @@ class CardTests(unittest.TestCase):
              "payer": "Организация (безнал)"}
         )
         self.assertEqual(
-            [row[0]["text"] for row in rows[:4]],
+            [row[0]["text"] for row in rows[:5]],
             [
                 "🚚 Техника: Грузовые",
+                "🔖 Идентификатор: не указан",
                 "⏱ Срок: До 7 дней",
                 "🎯 Качество: Аналог",
                 "💳 Плательщик: Организация (безнал)",
             ],
         )
-        self.assertEqual(rows[4][0]["payload"], "params|next")
+        self.assertEqual(rows[5][0]["payload"], "params|next")
 
     def test_params_buttons_fall_back_to_defaults(self):
         import keyboards
         rows = keyboards.params({})
         self.assertEqual(rows[0][0]["text"], "🚚 Техника: не указана")
-        self.assertEqual(rows[1][0]["text"], f"⏱ Срок: {keyboards.DEFAULTS['term']}")
-        self.assertEqual(rows[2][0]["text"], f"🎯 Качество: {keyboards.DEFAULTS['quality']}")
-        self.assertEqual(rows[3][0]["text"], f"💳 Плательщик: {keyboards.DEFAULTS['payer']}")
+        self.assertEqual(rows[1][0]["text"], "🔖 Идентификатор: не указан")
+        self.assertEqual(rows[2][0]["text"], f"⏱ Срок: {keyboards.DEFAULTS['term']}")
+        self.assertEqual(rows[3][0]["text"], f"🎯 Качество: {keyboards.DEFAULTS['quality']}")
+        self.assertEqual(rows[4][0]["text"], f"💳 Плательщик: {keyboards.DEFAULTS['payer']}")
 
     def test_review_screen_shows_key_fields(self):
         screen = texts.review_screen({
             "tech_type": "Легковые", "items": ["Фильтр масляный", "Колодки"],
             "images": ["a"], "term": "До 7 дней", "quality": "Аналог",
             "payer": "Физлицо", "city": "Иркутск", "phone": "+79990001122",
+            "ident_kind": "VIN", "ident_value": "XTA21099K01234567",
         })
-        for needle in ("Техника: Легковые", "Фильтр масляный", "Иркутск",
-                       "+79990001122"):
+        for needle in ("Техника: Легковые", "VIN: XTA21099K01234567",
+                       "Фильтр масляный", "Иркутск", "+79990001122"):
             self.assertIn(needle, screen)
+
+    def test_review_screen_hides_empty_ident(self):
+        screen = texts.review_screen({"items": ["Колодки"], "term": "До 7 дней",
+                                      "quality": "Аналог", "payer": "Физлицо"})
+        self.assertNotIn("Идентификатор", screen)
+
+    def test_review_buttons_show_ident(self):
+        import keyboards
+        rows = keyboards.review({"ident_value": "XTA21099K01234567"})
+        self.assertEqual(rows[2][0]["payload"], "review|ident")
+        self.assertIn("XTA21099K01234567", rows[2][0]["text"])
 
     def test_review_screen_flags_photo_without_text(self):
         screen = texts.review_screen({"items": [], "images": ["a"], "term": "До 7 дней",
