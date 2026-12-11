@@ -127,10 +127,24 @@ def ident_kind() -> list[list[dict[str, Any]]]:
     return rows
 
 
+def ident_ask(current: dict[str, Any] | None = None) -> list[list[dict[str, Any]]]:
+    """Клавиатура ручного ввода VIN: отказ — кнопкой, а не словом."""
+    has_value = bool((current or {}).get("ident_value"))
+    label = "🗑 Убрать VIN" if has_value else "⏭ Пропустить"
+    return [[_step_button("identv", "skip", label)]]
+
+
 def parts() -> list[list[dict[str, Any]]]:
     return [
         [_step_button("parts", "next", "✅ Далее")],
         [_step_button("parts", "clear", "✏️ Очистить список")],
+    ]
+
+
+def clear_confirm() -> list[list[dict[str, Any]]]:
+    return [
+        [_step_button("parts", "clear_yes", "🗑 Да, удалить всё")],
+        [_step_button("parts", "clear_no", "↩️ Оставить")],
     ]
 
 

@@ -7,6 +7,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
+from limits import MAX_ITEMS, MAX_STORED_PHOTOS
+
 IRKUTSK = timezone(timedelta(hours=8))
 MAX_TEXT = 4000
 MAX_PHOTOS = 12
@@ -55,9 +57,15 @@ IDENT_VALUE_PROMPTS = {
     "none": "Напишите модель и год выпуска, например: «Howo 2019» или «Toyota Camry 2015».",
 }
 
-IDENT_ASK = """Пришлите VIN, номер кузова или серийный номер — текстом или фото шильдика.
+IDENT_ASK = """Пришлите VIN, номер кузова или серийный номер — текстом.
 
-Не знаете — напишите «пропустить»."""
+Не знаете — нажмите «Пропустить»."""
+
+IDENT_PHOTO_UNREAD = """Фото сохранил в заявку, но VIN с фото не распознаю — пришлите номер текстом.
+
+Не знаете — нажмите «Пропустить»."""
+
+IDENT_SKIPPED = "Идентификатор: не указан"
 
 IDENT_SKIP_WORDS = {"пропустить", "пропуск", "не знаю", "нет", "нету"}
 
@@ -114,7 +122,35 @@ def rejected_note(rejected: list[str]) -> str:
     )
 
 
-def parts_screen(items: list[str], photos: int, rejected: list[str] | None = None) -> str:
+def limits_note(dropped_items: int = 0, dropped_photos: int = 0) -> str:
+    """Честное предупреждение, если ввод не поместился в лимиты заявки."""
+    parts = []
+    if dropped_items:
+        parts.append(
+            f"{dropped_items} поз. не вошли — в заявке максимум {MAX_ITEMS} позиций"
+        )
+    if dropped_photos:
+        parts.append(f"{dropped_photos} фото не вошли — максимум {MAX_STORED_PHOTOS}")
+    if not parts:
+        return ""
+    return f"⚠️ {'; '.join(parts)}. Остальное пришлите менеджеру."
+
+
+def clear_confirm(items: int, photos: int) -> str:
+    what = []
+    if items:
+        what.append(f"{items} поз.")
+    if photos:
+        what.append(f"{photos} фото")
+    return f"Удалить весь список ({', '.join(what)})? Фото тоже будут удалены."
+
+
+def parts_screen(
+    items: list[str],
+    photos: int,
+    rejected: list[str] | None = None,
+    note: str = "",
+) -> str:
     lines = [f"• {clip(i, 120)}" for i in items[:20]]
     if len(items) > 20:
         lines.append(f"…и ещё {len(items) - 20}")
@@ -125,10 +161,14 @@ def parts_screen(items: list[str], photos: int, rejected: list[str] | None = Non
     )
     if rejected:
         text += f"\n\n{rejected_note(rejected)}"
+    if note:
+        text += f"\n\n{note}"
     return clip(text)
 
 
-def params_screen(data: dict[str, Any], rejected: list[str] | None = None) -> str:
+def params_screen(
+    data: dict[str, Any], rejected: list[str] | None = None, note: str = ""
+) -> str:
     items = data.get("items") or []
     text = (
         "Параметры предложения — нажмите кнопку, чтобы изменить:\n\n"
@@ -141,6 +181,8 @@ def params_screen(data: dict[str, Any], rejected: list[str] | None = None) -> st
     )
     if rejected:
         text += f"\n\n{rejected_note(rejected)}"
+    if note:
+        text += f"\n\n{note}"
     return clip(text)
 
 
@@ -158,7 +200,9 @@ def params_locked(data: dict[str, Any]) -> str:
     )
 
 
-def review_screen(data: dict[str, Any], rejected: list[str] | None = None) -> str:
+def review_screen(
+    data: dict[str, Any], rejected: list[str] | None = None, note: str = ""
+) -> str:
     items = data.get("items") or []
     photos = len(data.get("images") or [])
     preview = [f"• {clip(i, 100)}" for i in items[:5]]
@@ -196,13 +240,15 @@ def review_screen(data: dict[str, Any], rejected: list[str] | None = None) -> st
     text = "\n".join(lines)
     if rejected:
         text += f"\n\n{rejected_note(rejected)}"
+    if note:
+        text += f"\n\n{note}"
     return clip(text)
 
 
 def order_accepted(number: int, delivery_rub: int) -> str:
     return clip(
         f"✅ Заявка №{number} принята.\n\n"
-        "Менеджер проверит наличие и сроки и пришлёт коммерческое предложение в этот чат. "
+        "Менеджер проверит наличие и сроки и позвонит по указанному номеру. "
         "Обычно это занимает несколько часов в рабочее время.\n\n"
         "Доставка:\n"
         f"• по Иркутску до транспортной компании — {delivery_rub} ₽\n"

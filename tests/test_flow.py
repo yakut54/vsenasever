@@ -34,6 +34,7 @@ class FakeClient:
         self.answers: list[dict] = []
         self.fail_channel = False
         self.reject_photos = False
+        self.fail_user = False
         self._n = 0
 
     async def send_message(self, *, user_id=None, chat_id=None, text=None, attachments=None,
@@ -42,6 +43,8 @@ class FakeClient:
             raise RuntimeError("channel down")
         if chat_id is not None and self.reject_photos and attachments:
             raise MaxApiError(400, "attachment.not.ready", "photo rejected")
+        if user_id is not None and self.fail_user:
+            raise MaxApiError(500, "server.error", "user down")
         self._n += 1
         mid = f"mid{self._n}"
         self.sent.append({
@@ -228,7 +231,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertIn(f"Заявка №{order['id']} принята", self.fake_client.last_user_text())
         self.assertIn("оформить ещё одну заявку", self.fake_client.last_user_text())
-        self.assertNotIn("ответьте на это сообщение", self.fake_client.last_user_text())
+        self.assertIn("позвонит", self.fake_client.last_user_text())
+        self.assertNotIn("в этот чат", self.fake_client.last_user_text())
         self.assertEqual(self.fake_db.users[self.uid]["consent_at"], "yes")
 
     async def test_direct_message_from_idle_shows_list(self):
@@ -640,6 +644,142 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.say("++")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
         self.assertEqual(self.fake_client.last_user_text(), texts.IDENT_INVALID)
+
+    async def test_ident_skip_button_from_params(self):
+        await self.run_to_params()
+        await self.click("params|ident")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
+        buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(buttons[0][0]["text"], "⏭ Пропустить")
+
+        await self.click("identv|skip")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARAMS)
+        self.assertNotIn("ident_value", conv["data"])
+        self.assertEqual(self.fake_client.answers[-1]["text"], texts.IDENT_SKIPPED)
+
+    async def test_ident_skip_button_removes_existing(self):
+        await self.run_to_params()
+        await self.click("params|ident")
+        await self.say("LZZ5BLSB9KA123456")
+        await self.click("params|ident")
+        buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(buttons[0][0]["text"], "🗑 Убрать VIN")
+
+        await self.click("identv|skip")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARAMS)
+        self.assertNotIn("ident_value", conv["data"])
+
+    async def test_ident_skip_button_from_review(self):
+        await self.run_to_review()
+        await self.click("review|ident")
+        await self.click("identv|skip")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertNotIn("Идентификатор", self.fake_client.last_user_text())
+
+    async def test_ident_skip_button_in_tech_branch(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.click("start|tech")
+        await self.click("tech|set:truck")
+        await self.click("brand|skip")
+        await self.click("ident|set:vin")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
+        await self.click("identv|skip")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
+        self.assertNotIn("ident_value", self.fake_db.convs[self.uid]["data"])
+
+    async def test_ident_invalid_keeps_skip_button(self):
+        await self.run_to_params()
+        await self.click("params|ident")
+        await self.say("++")
+        last = self.fake_client.sent[-1]
+        self.assertEqual(last["text"], texts.IDENT_INVALID)
+        self.assertEqual(last["attachments"][0]["type"], "inline_keyboard")
+
+    async def test_photo_on_ident_not_parsed(self):
+        await self.run_to_params()
+        await self.click("params|ident")
+        await self.say("", images=[Image("tokv")])
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.IDENT_VALUE)
+        self.assertNotIn("ident_value", conv["data"])
+        self.assertEqual(conv["data"]["images"], ["tokv"])
+        self.assertEqual(self.fake_client.last_user_text(), texts.IDENT_PHOTO_UNREAD)
+
+    async def test_ident_photo_caption_not_added_as_part(self):
+        await self.run_to_params()
+        await self.click("params|ident")
+        items_before = list(self.fake_db.convs[self.uid]["data"]["items"])
+        await self.say("XTA21099K01234567", images=[Image("tokv")])
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARAMS)
+        self.assertEqual(conv["data"]["ident_value"], "XTA21099K01234567")
+        self.assertEqual(conv["data"]["items"], items_before)
+
+    async def test_parts_limit_reported(self):
+        await self.run_to_params()  # уже 1 позиция
+        await self.say("\n".join(f"Деталь {i}" for i in range(60)))
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(len(conv["data"]["items"]), 50)
+        self.assertIn("максимум 50", self.fake_client.last_user_text())
+        self.assertEqual(conv["state"], states.PARAMS)
+
+    async def test_photo_limit_reported(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.click("start|quick")
+        await self.say("", images=[Image(f"tok{i}") for i in range(31)])
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(len(conv["data"]["images"]), 30)
+        self.assertIn("максимум 30", self.fake_client.last_user_text())
+
+    async def test_clear_requires_confirmation(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.click("start|quick")
+        await self.say("Форсунка 4M51", images=[Image("tok1")])
+        await self.click("parts|clear")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["data"]["items"], ["Форсунка 4M51"])
+        self.assertEqual(conv["data"]["images"], ["tok1"])
+        self.assertIn("Удалить", self.fake_client.answers[-1]["text"])
+
+        await self.click("parts|clear_no")
+        self.assertEqual(conv["data"]["items"], ["Форсунка 4M51"])
+
+        await self.click("parts|clear")
+        await self.click("parts|clear_yes")
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["items"], [])
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["images"], [])
+
+    async def test_voice_at_city_unsupported(self):
+        await self.run_to_params()
+        await self.click("params|next")
+        await self.say(unsupported=True)
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.CITY)
+        self.assertEqual(self.fake_client.last_user_text(), texts.UNSUPPORTED)
+
+    async def test_voice_at_phone_unsupported(self):
+        await self.run_to_params()
+        await self.click("params|next")
+        await self.say("Иркутск")
+        await self.say(unsupported=True)
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PHONE)
+        self.assertEqual(self.fake_client.last_user_text(), texts.UNSUPPORTED)
+
+    async def test_draft_survives_send_failure(self):
+        await self.run_to_params()
+        self.bot.client.fail_user = True
+        with self.assertRaises(MaxApiError):
+            await self.say("Колодки WVA 29087")
+        self.assertIn("Колодки WVA 29087", self.fake_db.convs[self.uid]["data"]["items"])
+
+        self.bot.client.fail_user = False
+        await self.say("Фильтр масляный")
+        self.assertEqual(
+            self.fake_db.convs[self.uid]["data"]["items"],
+            ["Форсунка 4M51, 4 шт", "Колодки WVA 29087", "Фильтр масляный"],
+        )
 
     async def test_channel_failure_keeps_order_pending(self):
         self.bot.client.fail_channel = True

@@ -19,4 +19,6 @@ KNOWN_STATES = {
 # Шаги, чей текущий экран несёт inline-клавиатуру. Сообщение пользователя
 # снимает её: старые кнопки не должны оставаться активными в истории чата.
 # Актуальный экран с кнопками всегда уходит вниз, под последний ответ клиента.
-KEYBOARD_STEPS = {IDLE, PARTS, TECH_TYPE, BRAND, IDENT_KIND, PARAMS, PHONE, REVIEW}
+KEYBOARD_STEPS = {
+    IDLE, PARTS, TECH_TYPE, BRAND, IDENT_KIND, IDENT_VALUE, PARAMS, PHONE, REVIEW,
+}

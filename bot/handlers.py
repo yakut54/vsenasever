@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 import asyncpg
 
@@ -19,17 +19,33 @@ import states
 import texts
 from config import Settings
 from events import Event, normalize_phone
+from limits import (
+    MAX_IDENT_LEN,
+    MAX_ITEM_LEN,
+    MAX_ITEMS,
+    MAX_PHOTOS_IN_CARD,
+    MAX_STORED_PHOTOS,
+)
 from max_api import MaxApiError, MaxClient
 
 log = logging.getLogger("bot")
 
 CITY_RE = re.compile(r"^[А-Яа-яЁёA-Za-z][А-Яа-яЁёA-Za-z\-\s.]{1,59}$")
 WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
-MAX_STORED_PHOTOS = 30
-MAX_ITEMS = 50
-MAX_PHOTOS_IN_CARD = 12
-MAX_IDENT_LEN = 200
-MAX_ITEM_LEN = 500
+
+
+class Absorb(NamedTuple):
+    """Что приняли из сообщения и что не поместилось в лимиты заявки."""
+
+    used: bool
+    rejected: list[str]
+    dropped_items: int = 0
+    dropped_photos: int = 0
+
+    @property
+    def limited(self) -> bool:
+        return bool(self.dropped_items or self.dropped_photos)
+
 
 
 def _is_junk(line: str, junk_words: frozenset[str]) -> bool:
@@ -159,8 +175,8 @@ class Bot:
         нажатием — вместо того чтобы случайно отправить «тест» или приветствие.
         """
         conv["data"] = self._blank_data()
-        used, rejected = self._absorb(event, conv)
-        if not used and not rejected:
+        absorb = self._absorb(event, conv)
+        if not absorb.used and not absorb.rejected and not absorb.limited:
             # На приветствии клавиатура уже снята: возвращаем её, иначе шаг мёртв.
             await self._send(
                 event.user_id, conv, texts.UNSUPPORTED, keyboards.greeting()
@@ -168,10 +184,15 @@ class Bot:
             return
         conv["state"] = states.PARTS
         data = conv["data"]
-        if used:
-            text = texts.parts_screen(data["items"], len(data["images"]), rejected)
+        note = self._limit_note(absorb)
+        if absorb.used:
+            text = texts.parts_screen(
+                data["items"], len(data["images"]), absorb.rejected, note=note
+            )
         else:
-            text = f"{texts.rejected_note(rejected)}\n\n{texts.PARTS_PROMPT}"
+            text = f"{texts.rejected_note(absorb.rejected)}\n\n{texts.PARTS_PROMPT}"
+            if note:
+                text += f"\n\n{note}"
         await self._send(event.user_id, conv, text, keyboards.parts())
 
     async def _collect_parts(self, event: Event, conv: dict[str, Any]) -> None:
@@ -180,16 +201,21 @@ class Bot:
         Клавиатуру прошлого экрана уже снял _on_message; новый экран с кнопками
         уходит вниз, чтобы «Далее» всегда было под последним ответом клиента.
         """
-        used, rejected = self._absorb(event, conv)
+        absorb = self._absorb(event, conv)
         data = conv["data"]
-        if not used and not rejected:
+        if not absorb.used and not absorb.rejected and not absorb.limited:
             # Видео/файл: кнопки прошлого экрана уже сняты, возвращаем их списку.
             await self._send(event.user_id, conv, texts.UNSUPPORTED, keyboards.parts())
             return
         await self._send(
             event.user_id,
             conv,
-            texts.parts_screen(data["items"], len(data["images"]), rejected),
+            texts.parts_screen(
+                data["items"],
+                len(data["images"]),
+                absorb.rejected,
+                note=self._limit_note(absorb),
+            ),
             keyboards.parts(),
         )
 
@@ -199,8 +225,8 @@ class Bot:
         Старый экран остаётся в истории без кнопок, актуальный экран уходит вниз
         новым сообщением: пользователь видит свежий ответ бота.
         """
-        used, rejected = self._absorb(event, conv)
-        if not used and not rejected:
+        absorb = self._absorb(event, conv)
+        if not absorb.used and not absorb.rejected and not absorb.limited:
             # Клавиатуру прошлого экрана уже сняли: возвращаем её вместе с экраном,
             # иначе пользователь останется без кнопок.
             await self._send(
@@ -213,7 +239,9 @@ class Bot:
         await self._send(
             event.user_id,
             conv,
-            texts.params_screen(conv["data"], rejected),
+            texts.params_screen(
+                conv["data"], absorb.rejected, note=self._limit_note(absorb)
+            ),
             keyboards.params(conv["data"]),
         )
 
@@ -228,8 +256,8 @@ class Bot:
                 event.user_id, conv, texts.UNSUPPORTED, keyboards.review(conv["data"])
             )
             return
-        used, rejected = self._absorb(event, conv)
-        if not used and not rejected:
+        absorb = self._absorb(event, conv)
+        if not absorb.used and not absorb.rejected and not absorb.limited:
             await self._send(
                 event.user_id, conv, texts.NUDGE, keyboards.review(conv["data"])
             )
@@ -237,31 +265,58 @@ class Bot:
         await self._send(
             event.user_id,
             conv,
-            texts.review_screen(conv["data"], rejected),
+            texts.review_screen(
+                conv["data"], absorb.rejected, note=self._limit_note(absorb)
+            ),
             keyboards.review(conv["data"]),
         )
 
     async def _ident_value(self, event: Event, conv: dict[str, Any]) -> None:
         data = conv["data"]
         text = " ".join(event.text.split())
+        absorb = self._absorb(event, conv, include_text=False)
         if text and text.lower().strip(" .!") in texts.IDENT_SKIP_WORDS:
             data.pop("ident_value", None)
             data.pop("ident_kind", None)
             return await self._after_ident(event, conv)
         if text and not _looks_like_part(text, self.settings.junk_words):
-            await self._send(event.user_id, conv, texts.IDENT_INVALID, None)
+            await self._send(
+                event.user_id, conv, texts.IDENT_INVALID, keyboards.ident_ask(data)
+            )
             return
-        used = False
-        if event.images:
-            used, _ = self._absorb(event, conv)
         if text:
             data["ident_value"] = texts.clip(text, MAX_IDENT_LEN)
             data.setdefault("ident_kind", "Идентификатор")
-            used = True
-        if not used:
-            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            return await self._after_ident(event, conv)
+        if absorb.used:
+            # Фото сохранили в заявку, но VIN с него не читаем — честно просим текст.
+            await self._send(
+                event.user_id,
+                conv,
+                texts.IDENT_PHOTO_UNREAD,
+                keyboards.ident_ask(data),
+            )
             return
-        await self._after_ident(event, conv)
+        if absorb.limited:
+            await self._send(
+                event.user_id,
+                conv,
+                self._limit_note(absorb),
+                keyboards.ident_ask(data),
+            )
+            return
+        await self._send(
+            event.user_id, conv, texts.UNSUPPORTED, keyboards.ident_ask(data)
+        )
+
+    async def _ident_skip(self, event: Event, conv: dict[str, Any], action: str) -> None:
+        """Отказ от идентификатора кнопкой «Пропустить»/«Убрать VIN»."""
+        if action != "skip":
+            return await self._answer(event, conv, notify=texts.STALE)
+        conv["data"].pop("ident_value", None)
+        conv["data"].pop("ident_kind", None)
+        await self._answer(event, conv, text=texts.IDENT_SKIPPED, rows=[])
+        return await self._after_ident(event, conv)
 
     async def _after_ident(self, event: Event, conv: dict[str, Any]) -> None:
         """Возвращает на шаг, откуда пришли за идентификатором."""
@@ -282,6 +337,9 @@ class Bot:
         await self._send(event.user_id, conv, texts.PARTS_PROMPT, keyboards.parts())
 
     async def _city(self, event: Event, conv: dict[str, Any]) -> None:
+        if event.has_unsupported and not event.text and not event.images:
+            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            return
         city = " ".join(event.text.split())
         if not CITY_RE.match(city):
             await self._send(event.user_id, conv, texts.CITY_INVALID, None)
@@ -297,6 +355,9 @@ class Bot:
         await self._ask_phone(event.user_id, conv)
 
     async def _phone(self, event: Event, conv: dict[str, Any]) -> None:
+        if event.has_unsupported and event.contact is None and not event.text:
+            await self._send(event.user_id, conv, texts.UNSUPPORTED, keyboards.phone())
+            return
         phone = None
         verified = False
         if event.contact is not None:
@@ -333,6 +394,8 @@ class Bot:
             return await self._brand(event, conv, action, value)
         if step == "ident":
             return await self._ident(event, conv, action, value)
+        if step == "identv":
+            return await self._ident_skip(event, conv, action)
         if step == "parts":
             return await self._parts(event, conv, action)
         if step == "params":
@@ -348,6 +411,7 @@ class Bot:
             "tech": states.TECH_TYPE,
             "brand": states.BRAND,
             "ident": states.IDENT_KIND,
+            "identv": states.IDENT_VALUE,
             "parts": states.PARTS,
             "params": states.PARAMS,
             "review": states.REVIEW,
@@ -427,7 +491,7 @@ class Bot:
         await self._answer(event, conv, text=f"Идентификатор: {label}", rows=[])
         conv["state"] = states.IDENT_VALUE
         prompt = texts.IDENT_VALUE_PROMPTS.get(value, texts.IDENT_PROMPT)
-        await self._send(event.user_id, conv, prompt, None)
+        await self._send(event.user_id, conv, prompt, keyboards.ident_ask(data))
 
     async def _ask_parts(self, event: Event, conv: dict[str, Any]) -> None:
         conv["state"] = states.PARTS
@@ -436,12 +500,28 @@ class Bot:
     async def _parts(self, event: Event, conv: dict[str, Any], action: str) -> None:
         data = conv["data"]
         if action == "clear":
-            data["items"] = []
-            data["images"] = []
+            if not data["items"] and not data["images"]:
+                return await self._answer(
+                    event, conv, text=texts.parts_screen([], 0), rows=keyboards.parts()
+                )
+            # Список стирается вместе с фото — спрашиваем подтверждение.
             return await self._answer(
                 event,
                 conv,
-                text=texts.parts_screen([], 0),
+                text=texts.clear_confirm(len(data["items"]), len(data["images"])),
+                rows=keyboards.clear_confirm(),
+            )
+        if action == "clear_yes":
+            data["items"] = []
+            data["images"] = []
+            return await self._answer(
+                event, conv, text=texts.parts_screen([], 0), rows=keyboards.parts()
+            )
+        if action == "clear_no":
+            return await self._answer(
+                event,
+                conv,
+                text=texts.parts_screen(data["items"], len(data["images"])),
                 rows=keyboards.parts(),
             )
         if action != "next":
@@ -469,7 +549,9 @@ class Bot:
             data["ident_back"] = "params"
             conv["state"] = states.IDENT_VALUE
             await self._answer(event, conv, rows=[])
-            return await self._send(event.user_id, conv, texts.IDENT_ASK, None)
+            return await self._send(
+                event.user_id, conv, texts.IDENT_ASK, keyboards.ident_ask(data)
+            )
         if action not in keyboards.DEFAULTS:
             return await self._answer(event, conv, notify=texts.STALE)
 
@@ -532,7 +614,9 @@ class Bot:
             conv["data"]["ident_back"] = "review"
             conv["state"] = states.IDENT_VALUE
             await self._answer(event, conv, rows=[])
-            return await self._send(event.user_id, conv, texts.IDENT_ASK, None)
+            return await self._send(
+                event.user_id, conv, texts.IDENT_ASK, keyboards.ident_ask(conv["data"])
+            )
         if action == "city":
             conv["state"] = states.CITY
             await self._answer(event, conv, rows=[])
@@ -660,6 +744,9 @@ class Bot:
         text: str,
         rows: list[list[dict[str, Any]]] | None,
     ) -> None:
+        # Сохраняем изменения до сетевого вызова: если MAX недоступен, принятые
+        # позиции и фото не пропадут, а останутся в черновике в БД.
+        await self._save(user_id, conv)
         mid = await self.client.send_message(
             user_id=user_id, text=text, attachments=keyboards.attachment(rows)
         )
@@ -741,14 +828,24 @@ class Bot:
         for name, default in keyboards.DEFAULTS.items():
             data.setdefault(name, default)
 
-    def _absorb(self, event: Event, conv: dict[str, Any]) -> tuple[bool, list[str]]:
-        """Добавляет позиции и фото. Возвращает (что-то принято, что не разобрали)."""
+    @staticmethod
+    def _limit_note(absorb: Absorb) -> str:
+        if not absorb.limited:
+            return ""
+        return texts.limits_note(absorb.dropped_items, absorb.dropped_photos)
+
+    def _absorb(
+        self, event: Event, conv: dict[str, Any], *, include_text: bool = True
+    ) -> Absorb:
+        """Добавляет позиции и фото. Возвращает, что приняли и что не влезло."""
         data = conv["data"]
         data.setdefault("items", [])
         data.setdefault("images", [])
         used = False
         rejected: list[str] = []
-        if event.text:
+        dropped_items = 0
+        dropped_photos = 0
+        if include_text and event.text:
             for raw in event.text.splitlines():
                 line = " ".join(raw.strip(" -•–—\t").split())
                 if not line:
@@ -757,14 +854,20 @@ class Bot:
                     rejected.append(texts.clip(line, 60))
                     continue
                 if len(data["items"]) >= MAX_ITEMS:
-                    log.info("лимит позиций (%d) достигнут у %s", MAX_ITEMS, event.user_id)
-                    break
+                    dropped_items += 1
+                    continue
                 data["items"].append(texts.clip(line, MAX_ITEM_LEN))
                 used = True
         for image in event.images:
             if len(data["images"]) >= MAX_STORED_PHOTOS:
-                log.info("лимит фото (%d) достигнут у %s", MAX_STORED_PHOTOS, event.user_id)
-                break
+                dropped_photos += 1
+                continue
             data["images"].append(image.token)
             used = True
-        return used, rejected
+        if dropped_items:
+            log.info("лимит позиций (%d) у %s: %d не вошли", MAX_ITEMS, event.user_id,
+                     dropped_items)
+        if dropped_photos:
+            log.info("лимит фото (%d) у %s: %d не вошли", MAX_STORED_PHOTOS,
+                     event.user_id, dropped_photos)
+        return Absorb(used, rejected, dropped_items, dropped_photos)
