@@ -144,9 +144,10 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     def start(self):
         return Event("start", self.uid, "Иван Петров")
 
-    def msg(self, text="", images=(), contact=None):
+    def msg(self, text="", images=(), contact=None, unsupported=False):
         return Event("message", self.uid, "Иван Петров", text=text,
-                     images=tuple(images), contact=contact)
+                     images=tuple(images), contact=contact,
+                     has_unsupported=unsupported)
 
     async def click(self, payload):
         conv = self.fake_db.convs.get(self.uid) or {}
@@ -154,9 +155,9 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
                       payload=payload, message_mid=conv.get("screen_mid"))
         await self.bot.handle({"update_type": "message_callback"}, event)
 
-    async def say(self, text="", images=(), contact=None):
+    async def say(self, text="", images=(), contact=None, unsupported=False):
         await self.bot.handle({"update_type": "message_created"},
-                              self.msg(text, images, contact))
+                              self.msg(text, images, contact, unsupported))
 
     async def run_to_params(self):
         await self.bot.handle({"update_type": "bot_started"}, self.start())
@@ -544,7 +545,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.say("+++")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["items"], [])
-        self.assertIn("Не разобрал", self.fake_client.edits[-1]["text"])
+        self.assertIn("Не разобрал", self.fake_client.last_user_text())
 
     async def test_junk_from_idle_starts_parts(self):
         await self.bot.handle({"update_type": "bot_started"}, self.start())
@@ -560,7 +561,34 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.say("+++\nФорсунка 4M51, 4 шт")
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["items"],
                          ["Форсунка 4M51, 4 шт"])
-        self.assertIn("Не разобрал", self.fake_client.edits[-1]["text"])
+        self.assertIn("Не разобрал", self.fake_client.last_user_text())
+
+    async def test_parts_screen_moves_below_user_message(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.click("start|quick")
+        old_mid = self.fake_db.convs[self.uid]["screen_mid"]
+        sent_before = len(self.fake_client.sent)
+
+        await self.say("", images=[Image("tok1")])
+
+        self.assertIn(
+            {"mid": old_mid, "text": None, "attachments": []}, self.fake_client.edits
+        )
+        self.assertEqual(len(self.fake_client.sent), sent_before + 1)
+        last = self.fake_client.sent[-1]
+        self.assertNotEqual(last["mid"], old_mid)
+        self.assertIn("фото: 1", last["text"])
+        self.assertEqual(last["attachments"][0]["type"], "inline_keyboard")
+        self.assertEqual(self.fake_db.convs[self.uid]["screen_mid"], last["mid"])
+
+    async def test_video_on_parts_returns_keyboard(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.click("start|quick")
+        await self.say(unsupported=True)
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
+        last = self.fake_client.sent[-1]
+        self.assertIn("Голосовые", last["text"])
+        self.assertEqual(last["attachments"][0]["type"], "inline_keyboard")
 
     async def test_ident_value_rejects_junk(self):
         await self.bot.handle({"update_type": "bot_started"}, self.start())

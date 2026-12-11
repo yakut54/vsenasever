@@ -175,12 +175,18 @@ class Bot:
         await self._send(event.user_id, conv, text, keyboards.parts())
 
     async def _collect_parts(self, event: Event, conv: dict[str, Any]) -> None:
+        """Пополняем список и показываем его заново под последним сообщением.
+
+        Клавиатуру прошлого экрана уже снял _on_message; новый экран с кнопками
+        уходит вниз, чтобы «Далее» всегда было под последним ответом клиента.
+        """
         used, rejected = self._absorb(event, conv)
         data = conv["data"]
         if not used and not rejected:
-            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            # Видео/файл: кнопки прошлого экрана уже сняты, возвращаем их списку.
+            await self._send(event.user_id, conv, texts.UNSUPPORTED, keyboards.parts())
             return
-        await self._edit(
+        await self._send(
             event.user_id,
             conv,
             texts.parts_screen(data["items"], len(data["images"]), rejected),
