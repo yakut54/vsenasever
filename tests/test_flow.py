@@ -545,39 +545,43 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_ident_from_params_returns_to_params(self):
         await self.run_to_params()
         await self.click("params|ident")
-        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
-        self.assertEqual(self.fake_client.last_user_text(), texts.IDENT_ASK)
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_KIND)
+        self.assertEqual(self.fake_client.last_user_text(), texts.IDENT_PROMPT)
 
+        await self.click("ident|set:vin")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
         await self.say("LZZ5BLSB9KA123456")
         conv = self.fake_db.convs[self.uid]
         self.assertEqual(conv["state"], states.PARAMS)
+        self.assertEqual(conv["data"]["ident_kind"], "VIN")
         self.assertEqual(conv["data"]["ident_value"], "LZZ5BLSB9KA123456")
         buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
-        self.assertEqual(
-            buttons[1][0]["text"], "🔖 Идентификатор: LZZ5BLSB9KA123456"
-        )
+        self.assertEqual(buttons[1][0]["text"], "🔖 VIN: LZZ5BLSB9KA123456")
 
     async def test_ident_can_be_skipped_from_params(self):
         await self.run_to_params()
         await self.click("params|ident")
-        await self.say("пропустить")
+        await self.click("ident|skip")
         conv = self.fake_db.convs[self.uid]
         self.assertEqual(conv["state"], states.PARAMS)
         self.assertNotIn("ident_value", conv["data"])
+        self.assertNotIn("ident_kind", conv["data"])
 
     async def test_ident_from_review_returns_to_review(self):
         await self.run_to_review()
         await self.click("review|ident")
-        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_KIND)
+        await self.click("ident|set:vin")
         await self.say("XTA21099K01234567")
         conv = self.fake_db.convs[self.uid]
         self.assertEqual(conv["state"], states.REVIEW)
         review = self.fake_client.last_user_text()
         self.assertIn("XTA21099K01234567", review)
-        self.assertIn("Идентификатор", review)
+        self.assertIn("VIN", review)
 
         await self.click("review|send")
         self.assertEqual(self.fake_db.orders[0]["ident_value"], "XTA21099K01234567")
+        self.assertEqual(self.fake_db.orders[0]["ident_kind"], "VIN")
 
     async def test_contact_removes_phone_button_from_history(self):
         await self.run_to_params()
@@ -654,6 +658,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_ident_skip_button_from_params(self):
         await self.run_to_params()
         await self.click("params|ident")
+        await self.click("ident|set:vin")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDENT_VALUE)
         buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
         self.assertEqual(buttons[0][0]["text"], "⏭ Пропустить")
@@ -667,10 +672,12 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_ident_skip_button_removes_existing(self):
         await self.run_to_params()
         await self.click("params|ident")
+        await self.click("ident|set:vin")
         await self.say("LZZ5BLSB9KA123456")
         await self.click("params|ident")
+        await self.click("ident|set:vin")
         buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
-        self.assertEqual(buttons[0][0]["text"], "🗑 Убрать VIN")
+        self.assertEqual(buttons[0][0]["text"], "🗑 Убрать")
 
         await self.click("identv|skip")
         conv = self.fake_db.convs[self.uid]
@@ -680,10 +687,11 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_ident_skip_button_from_review(self):
         await self.run_to_review()
         await self.click("review|ident")
+        await self.click("ident|set:vin")
         await self.click("identv|skip")
         conv = self.fake_db.convs[self.uid]
         self.assertEqual(conv["state"], states.REVIEW)
-        self.assertNotIn("Идентификатор", self.fake_client.last_user_text())
+        self.assertNotIn("VIN", self.fake_client.last_user_text())
 
     async def test_ident_skip_button_in_tech_branch(self):
         await self.bot.handle({"update_type": "bot_started"}, self.start())
@@ -699,6 +707,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_ident_invalid_keeps_skip_button(self):
         await self.run_to_params()
         await self.click("params|ident")
+        await self.click("ident|set:vin")
         await self.say("++")
         last = self.fake_client.sent[-1]
         self.assertEqual(last["text"], texts.IDENT_INVALID)
@@ -707,6 +716,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_photo_on_ident_not_parsed(self):
         await self.run_to_params()
         await self.click("params|ident")
+        await self.click("ident|set:vin")
         await self.say("", images=[Image("tokv")])
         conv = self.fake_db.convs[self.uid]
         self.assertEqual(conv["state"], states.IDENT_VALUE)
@@ -717,6 +727,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_ident_photo_caption_not_added_as_part(self):
         await self.run_to_params()
         await self.click("params|ident")
+        await self.click("ident|set:vin")
         items_before = list(self.fake_db.convs[self.uid]["data"]["items"])
         await self.say("XTA21099K01234567", images=[Image("tokv")])
         conv = self.fake_db.convs[self.uid]

@@ -134,9 +134,9 @@ def ident_kind() -> list[list[dict[str, Any]]]:
 
 
 def ident_ask(current: dict[str, Any] | None = None) -> list[list[dict[str, Any]]]:
-    """Клавиатура ручного ввода VIN: отказ — кнопкой, а не словом."""
+    """Клавиатура ручного ввода идентификатора: отказ — кнопкой, а не словом."""
     has_value = bool((current or {}).get("ident_value"))
-    label = "🗑 Убрать VIN" if has_value else "⏭ Пропустить"
+    label = "🗑 Убрать" if has_value else "⏭ Пропустить"
     return [[_step_button("identv", "skip", label)]]
 
 
@@ -155,11 +155,13 @@ def clear_confirm() -> list[list[dict[str, Any]]]:
 
 
 def _ident_caption(current: dict[str, Any] | None) -> str:
-    value = (current or {}).get("ident_value")
+    data = current or {}
+    kind = data.get("ident_kind") or "Идентификатор"
+    value = data.get("ident_value")
     if not value:
-        return "🔖 Идентификатор: не указан"
+        return f"🔖 {kind}: не указан"
     short = value if len(value) <= 24 else value[:23] + "…"
-    return f"🔖 Идентификатор: {short}"
+    return f"🔖 {kind}: {short}"
 
 
 def params(current: dict[str, str]) -> list[list[dict[str, Any]]]:

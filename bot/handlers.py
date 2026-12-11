@@ -310,7 +310,7 @@ class Bot:
         )
 
     async def _ident_skip(self, event: Event, conv: dict[str, Any], action: str) -> None:
-        """Отказ от идентификатора кнопкой «Пропустить»/«Убрать VIN»."""
+        """Отказ от идентификатора кнопкой «Пропустить»/«Убрать»."""
         if action != "skip":
             return await self._answer(event, conv, notify=texts.STALE)
         conv["data"].pop("ident_value", None)
@@ -480,8 +480,8 @@ class Bot:
         if action == "skip":
             data.pop("ident_kind", None)
             data.pop("ident_value", None)
-            await self._answer(event, conv, text="Идентификатор: пропущен", rows=[])
-            return await self._ask_parts(event, conv)
+            await self._answer(event, conv, text=texts.IDENT_SKIPPED, rows=[])
+            return await self._after_ident(event, conv)
 
         label = keyboards.option_label(keyboards.IDENT_OPTIONS, value)
         if label is None:
@@ -553,12 +553,10 @@ class Bot:
             await self._answer(event, conv, text=texts.params_locked(data), rows=[])
             return await self._after_params(event, conv)
         if action == "ident":
+            # В быстрой заявке тоже даём выбрать способ: VIN / кузов / серийный / модель-год.
             data["ident_back"] = "params"
-            conv["state"] = states.IDENT_VALUE
             await self._answer(event, conv, rows=[])
-            return await self._send(
-                event.user_id, conv, texts.IDENT_ASK, keyboards.ident_ask(data)
-            )
+            return await self._ask_ident(event, conv)
         if action not in keyboards.DEFAULTS:
             return await self._answer(event, conv, notify=texts.STALE)
 
@@ -619,11 +617,8 @@ class Bot:
             )
         if action == "ident":
             conv["data"]["ident_back"] = "review"
-            conv["state"] = states.IDENT_VALUE
             await self._answer(event, conv, rows=[])
-            return await self._send(
-                event.user_id, conv, texts.IDENT_ASK, keyboards.ident_ask(conv["data"])
-            )
+            return await self._ask_ident(event, conv)
         if action == "city":
             conv["state"] = states.CITY
             await self._answer(event, conv, rows=[])
