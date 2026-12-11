@@ -330,12 +330,95 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fake_client.answers[-1]["notification"], texts.STALE)
         self.assertEqual(conv["state"], states.PARAMS)
 
-    async def test_text_on_button_step_is_nudged(self):
+    async def test_text_on_button_step_nudges_with_new_keyboard(self):
         await self.bot.handle({"update_type": "bot_started"}, self.start())
         await self.click("start|tech")
+        old_mid = self.fake_db.convs[self.uid]["screen_mid"]
         await self.say("Грузовые")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.TECH_TYPE)
-        self.assertEqual(self.fake_client.last_user_text(), texts.NUDGE)
+        # старый экран остался в истории без кнопок,
+        # а рабочая клавиатура пришла новым сообщением ниже
+        self.assertIn(
+            {"mid": old_mid, "text": None, "attachments": []}, self.fake_client.edits
+        )
+        last = self.fake_client.sent[-1]
+        self.assertEqual(last["text"], texts.NUDGE)
+        self.assertEqual(last["attachments"][0]["payload"]["buttons"][0][0]["text"], "Грузовые")
+
+    async def test_greeting_keyboard_removed_on_direct_message(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        greet_mid = self.fake_db.convs[self.uid]["screen_mid"]
+        await self.say("Фильтр масляный")
+        self.assertIn(
+            {"mid": greet_mid, "text": None, "attachments": []}, self.fake_client.edits
+        )
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAMS)
+
+    async def test_params_text_drops_old_keyboard_and_sends_screen_below(self):
+        await self.run_to_params()
+        old_mid = self.fake_db.convs[self.uid]["screen_mid"]
+        sent_before = len(self.fake_client.sent)
+
+        await self.say("Плюс масляный фильтр")
+
+        self.assertIn(
+            {"mid": old_mid, "text": None, "attachments": []}, self.fake_client.edits
+        )
+        self.assertEqual(len(self.fake_client.sent), sent_before + 1)
+        last = self.fake_client.sent[-1]
+        self.assertNotEqual(last["mid"], old_mid)
+        self.assertIn("Параметры предложения", last["text"])
+        self.assertIn("Срок: До 7 дней", last["text"])
+        self.assertEqual(last["attachments"][0]["type"], "inline_keyboard")
+        self.assertEqual(self.fake_db.convs[self.uid]["screen_mid"], last["mid"])
+        self.assertIn("масляный фильтр", self.fake_db.convs[self.uid]["data"]["items"][-1])
+
+    async def test_params_photo_also_moves_screen_below(self):
+        await self.run_to_params()
+        sent_before = len(self.fake_client.sent)
+        await self.say("", images=[Image("tok9")])
+        self.assertEqual(len(self.fake_client.sent), sent_before + 1)
+        self.assertEqual(self.fake_db.convs[self.uid]["data"]["images"], ["tok9"])
+        self.assertIn("фото: 1", self.fake_client.sent[-1]["text"])
+        self.assertEqual(self.fake_client.sent[-1]["attachments"][0]["type"],
+                         "inline_keyboard")
+
+    async def test_unsupported_at_params_keeps_buttons(self):
+        await self.run_to_params()
+        await self.say()
+        last = self.fake_client.sent[-1]
+        self.assertTrue(last["text"].startswith(texts.UNSUPPORTED))
+        self.assertIn("Параметры предложения", last["text"])
+        self.assertEqual(last["attachments"][0]["type"], "inline_keyboard")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAMS)
+
+    async def test_unsupported_at_idle_keeps_greeting_buttons(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.say()
+        last = self.fake_client.sent[-1]
+        self.assertEqual(last["text"], texts.UNSUPPORTED)
+        buttons = last["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(buttons[0][0]["text"], "⚡ Быстрая заявка")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDLE)
+
+    async def test_params_buttons_show_current_value_after_click(self):
+        await self.run_to_params()
+        await self.click("params|term")
+        buttons = self.fake_client.answers[-1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(buttons[0][0]["text"], "⏱ Срок: 7–14 дней")
+        self.assertEqual(buttons[1][0]["text"], "🎯 Качество: Оригинал / аналог")
+        self.assertEqual(buttons[2][0]["text"], "💳 Плательщик: Физлицо")
+
+    async def test_contact_removes_phone_button_from_history(self):
+        await self.run_to_params()
+        await self.click("params|next")
+        await self.say("Иркутск")
+        phone_mid = self.fake_db.convs[self.uid]["screen_mid"]
+        await self.say(contact=Contact("+79990001122", True))
+        self.assertIn(
+            {"mid": phone_mid, "text": None, "attachments": []}, self.fake_client.edits
+        )
+        self.assertEqual(self.fake_db.orders[0]["phone"], "+79990001122")
 
     async def test_channel_failure_keeps_order_pending(self):
         self.bot.client.fail_channel = True
@@ -408,6 +491,28 @@ class CardTests(unittest.TestCase):
         self.assertEqual(keyboards.parse_payload("tech|set:truck"), ("tech", "set", "truck"))
         self.assertEqual(keyboards.parse_payload("params|next"), ("params", "next", ""))
         self.assertEqual(keyboards.parse_payload("мусор"), ("мусор", "", ""))
+
+    def test_params_buttons_show_current_values(self):
+        import keyboards
+        rows = keyboards.params(
+            {"term": "До 7 дней", "quality": "Аналог", "payer": "Организация (безнал)"}
+        )
+        self.assertEqual(
+            [row[0]["text"] for row in rows[:3]],
+            [
+                "⏱ Срок: До 7 дней",
+                "🎯 Качество: Аналог",
+                "💳 Плательщик: Организация (безнал)",
+            ],
+        )
+        self.assertEqual(rows[3][0]["payload"], "params|next")
+
+    def test_params_buttons_fall_back_to_defaults(self):
+        import keyboards
+        rows = keyboards.params({})
+        self.assertEqual(rows[0][0]["text"], f"⏱ Срок: {keyboards.DEFAULTS['term']}")
+        self.assertEqual(rows[1][0]["text"], f"🎯 Качество: {keyboards.DEFAULTS['quality']}")
+        self.assertEqual(rows[2][0]["text"], f"💳 Плательщик: {keyboards.DEFAULTS['payer']}")
 
 
 if __name__ == "__main__":

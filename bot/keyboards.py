@@ -46,6 +46,9 @@ PAYERS: list[str] = ["Физлицо", "Организация (безнал)"]
 
 DEFAULTS = {"term": TERMS[0], "quality": QUALITIES[0], "payer": PAYERS[0]}
 
+# Подписи параметров на циклических кнопках: показываем текущее значение.
+PARAM_LABELS = {"term": "⏱ Срок", "quality": "🎯 Качество", "payer": "💳 Плательщик"}
+
 CALLBACK, CONTACT = "callback", "request_contact"
 
 
@@ -121,12 +124,12 @@ def parts() -> list[list[dict[str, Any]]]:
 
 
 def params(current: dict[str, str]) -> list[list[dict[str, Any]]]:
-    return [
-        [_step_button("params", "term", _next_label("term", current))],
-        [_step_button("params", "quality", _next_label("quality", current))],
-        [_step_button("params", "payer", _next_label("payer", current))],
-        [_step_button("params", "next", "✅ Далее (город и контакт)")],
-    ]
+    rows: list[list[dict[str, Any]]] = []
+    for name, label in PARAM_LABELS.items():
+        value = current.get(name) or DEFAULTS[name]
+        rows.append([_step_button("params", name, f"{label}: {value}")])
+    rows.append([_step_button("params", "next", "✅ Далее (город и контакт)")])
+    return rows
 
 
 def confirm() -> list[list[dict[str, Any]]]:
@@ -151,11 +154,6 @@ def cycle(name: str, current: str) -> str:
         return values[(values.index(current) + 1) % len(values)]
     except ValueError:
         return values[0]
-
-
-def _next_label(name: str, current: dict[str, str]) -> str:
-    value = current.get(name) or DEFAULTS[name]
-    return cycle(name, value)
 
 
 def option_label(values: list[tuple[str, str]], key: str) -> str | None:

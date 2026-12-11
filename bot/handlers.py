@@ -87,6 +87,13 @@ class Bot:
 
     async def _on_message(self, event: Event, conv: dict[str, Any]) -> None:
         state = conv["state"]
+        # Любое сообщение пользователя (текст, фото, контакт) закрывает прошлый
+        # экран: снимаем с него inline-клавиатуру, чтобы кнопки не висели
+        # активными в истории чата. В PARTS экран перерисовывается на месте,
+        # там клавиатура остаётся на том же сообщении.
+        if state in states.KEYBOARD_STEPS:
+            await self._drop_keyboard(conv)
+
         if state == states.IDLE:
             return await self._from_idle(event, conv)
         if state == states.PARTS:
@@ -99,15 +106,32 @@ class Bot:
             return await self._city(event, conv)
         if state == states.PHONE:
             return await self._phone(event, conv)
-        # TECH_TYPE, BRAND, IDENT_KIND, CONFIRM — только кнопки
-        await self._send(event.user_id, conv, texts.NUDGE, None)
+        # TECH_TYPE, BRAND, IDENT_KIND, CONFIRM — только кнопки: подсказываем
+        # и отдаём тот же набор кнопок новым сообщением ниже.
+        await self._send(event.user_id, conv, texts.NUDGE, self._nudge_rows(state, conv))
+
+    @staticmethod
+    def _nudge_rows(state: str, conv: dict[str, Any]) -> list[list[dict[str, Any]]] | None:
+        """Клавиатура шага, ожидающего только нажатие кнопки."""
+        if state == states.TECH_TYPE:
+            return keyboards.tech_type()
+        if state == states.BRAND:
+            return keyboards.brand(conv["data"].get("tech_key") or "")
+        if state == states.IDENT_KIND:
+            return keyboards.ident_kind()
+        if state == states.CONFIRM:
+            return keyboards.confirm()
+        return None
 
     async def _from_idle(self, event: Event, conv: dict[str, Any]) -> None:
         """Пользователь сразу написал текст или прислал фото: это и есть список."""
         conv["data"] = self._blank_data()
         _ = self._absorb(event, conv)
         if not conv["data"]["items"] and not conv["data"]["images"]:
-            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            # На приветствии клавиатура уже снята: возвращаем её, иначе шаг мёртв.
+            await self._send(
+                event.user_id, conv, texts.UNSUPPORTED, keyboards.greeting()
+            )
             return
         conv["state"] = states.PARAMS
         await self._send(
@@ -130,11 +154,22 @@ class Bot:
         )
 
     async def _append_parts(self, event: Event, conv: dict[str, Any]) -> None:
-        """На экране параметров текст и фото дополняют список, а не сбивают шаг."""
+        """На экране параметров текст и фото дополняют список, а не сбивают шаг.
+
+        Старый экран остаётся в истории без кнопок, актуальный экран уходит вниз
+        новым сообщением: пользователь видит свежий ответ бота.
+        """
         if not self._absorb(event, conv):
-            await self._send(event.user_id, conv, texts.UNSUPPORTED, None)
+            # Клавиатуру прошлого экрана уже сняли: возвращаем её вместе с экраном,
+            # иначе пользователь останется без кнопок.
+            await self._send(
+                event.user_id,
+                conv,
+                f"{texts.UNSUPPORTED}\n\n{texts.params_screen(conv['data'])}",
+                keyboards.params(conv["data"]),
+            )
             return
-        await self._edit(
+        await self._send(
             event.user_id,
             conv,
             texts.params_screen(conv["data"]),
@@ -523,6 +558,16 @@ class Bot:
             log.warning("экран не обновлён (%s), отправляю новым сообщением", exc)
             return await self._send(user_id, conv, text, rows)
         await self._save(user_id, conv)
+
+    async def _drop_keyboard(self, conv: dict[str, Any]) -> None:
+        """Убирает inline-клавиатуру с прошлого экрана бота (сообщение остаётся)."""
+        mid = conv.get("screen_mid")
+        if not mid:
+            return
+        try:
+            await self.client.edit_message(mid, attachments=[])
+        except MaxApiError as exc:
+            log.debug("клавиатура с %s не снята: %s", mid, exc)
 
     async def _answer(
         self,
