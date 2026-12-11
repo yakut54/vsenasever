@@ -24,7 +24,7 @@ from max_api import MaxApiError, MaxClient
 log = logging.getLogger("bot")
 
 CITY_RE = re.compile(r"^[А-Яа-яЁёA-Za-z][А-Яа-яЁёA-Za-z\-\s.]{1,59}$")
-LETTER_RE = re.compile(r"[A-Za-zА-Яа-яЁё]")
+WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё]+")
 MAX_STORED_PHOTOS = 30
 MAX_ITEMS = 50
 MAX_PHOTOS_IN_CARD = 12
@@ -32,14 +32,25 @@ MAX_IDENT_LEN = 200
 MAX_ITEM_LEN = 500
 
 
-def _looks_like_part(line: str) -> bool:
-    """Отсекаем «+», «!», пустые строки и эмодзи; номер детали из цифр пропускаем."""
-    if len(line) < 2:
+def _is_junk(line: str, junk_words: frozenset[str]) -> bool:
+    """Строка состоит только из приветствий, служебных слов или мата."""
+    words = [w.lower().replace("ё", "е") for w in WORD_RE.findall(line)]
+    if not words:
         return False
-    if LETTER_RE.search(line):
-        return True
-    digits = line.replace(" ", "")
-    return len(digits) >= 3 and digits.isdigit()
+    return all(
+        any(w == junk or (len(junk) >= 4 and w.startswith(junk)) for junk in junk_words)
+        for w in words
+    )
+
+
+def _looks_like_part(line: str, junk_words: frozenset[str]) -> bool:
+    """Отсекаем «+», «!», эмодзи и бред вроде «тест»; номер детали из цифр пропускаем."""
+    if len(line) < 3:
+        return False
+    if not WORD_RE.search(line):
+        digits = line.replace(" ", "")
+        return len(digits) >= 3 and digits.isdigit()
+    return not _is_junk(line, junk_words)
 
 
 class Bot:
@@ -142,31 +153,26 @@ class Bot:
         return None
 
     async def _from_idle(self, event: Event, conv: dict[str, Any]) -> None:
-        """Пользователь сразу написал текст или прислал фото: это и есть список."""
+        """Первый текст или фото после приветствия: показываем список, а не параметры.
+
+        Так клиент сразу видит, что бот записал, и может очистить список одним
+        нажатием — вместо того чтобы случайно отправить «тест» или приветствие.
+        """
         conv["data"] = self._blank_data()
         used, rejected = self._absorb(event, conv)
-        if not used:
-            if rejected:
-                conv["state"] = states.PARTS
-                await self._send(
-                    event.user_id,
-                    conv,
-                    f"{texts.rejected_note(rejected)}\n\n{texts.PARTS_PROMPT}",
-                    keyboards.parts(),
-                )
-                return
+        if not used and not rejected:
             # На приветствии клавиатура уже снята: возвращаем её, иначе шаг мёртв.
             await self._send(
                 event.user_id, conv, texts.UNSUPPORTED, keyboards.greeting()
             )
             return
-        conv["state"] = states.PARAMS
-        await self._send(
-            event.user_id,
-            conv,
-            texts.params_screen(conv["data"], rejected),
-            keyboards.params(conv["data"]),
-        )
+        conv["state"] = states.PARTS
+        data = conv["data"]
+        if used:
+            text = texts.parts_screen(data["items"], len(data["images"]), rejected)
+        else:
+            text = f"{texts.rejected_note(rejected)}\n\n{texts.PARTS_PROMPT}"
+        await self._send(event.user_id, conv, text, keyboards.parts())
 
     async def _collect_parts(self, event: Event, conv: dict[str, Any]) -> None:
         used, rejected = self._absorb(event, conv)
@@ -208,7 +214,7 @@ class Bot:
     async def _ident_value(self, event: Event, conv: dict[str, Any]) -> None:
         data = conv["data"]
         text = " ".join(event.text.split())
-        if text and not _looks_like_part(text):
+        if text and not _looks_like_part(text, self.settings.junk_words):
             await self._send(event.user_id, conv, texts.IDENT_INVALID, None)
             return
         used = False
@@ -682,7 +688,7 @@ class Bot:
                 line = " ".join(raw.strip(" -•–—\t").split())
                 if not line:
                     continue
-                if not _looks_like_part(line):
+                if not _looks_like_part(line, self.settings.junk_words):
                     rejected.append(texts.clip(line, 60))
                     continue
                 if len(data["items"]) >= MAX_ITEMS:

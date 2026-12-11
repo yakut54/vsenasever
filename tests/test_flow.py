@@ -221,11 +221,37 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(f"Заявка №{order['id']} принята", self.fake_client.last_user_text())
         self.assertEqual(self.fake_db.users[self.uid]["consent_at"], "yes")
 
-    async def test_direct_message_from_idle_goes_to_params(self):
+    async def test_direct_message_from_idle_shows_list(self):
         await self.bot.handle({"update_type": "message_created"}, self.msg("Стойка амортизатора"))
-        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAMS)
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARTS)
+        self.assertEqual(conv["data"]["items"], ["Стойка амортизатора"])
         self.assertEqual(len(self.fake_client.sent), 1)
-        self.assertIn("Параметры предложения", self.fake_client.sent[0]["text"])
+        self.assertIn("Список запчастей", self.fake_client.sent[0]["text"])
+
+    async def test_insult_from_idle_is_not_a_part(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.say("пошёл на хуй")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARTS)
+        self.assertEqual(conv["data"]["items"], [])
+        self.assertIn("Не разобрал", self.fake_client.last_user_text())
+        self.assertIn("по одной в строке", self.fake_client.last_user_text())
+
+    async def test_greeting_mixed_with_part_keeps_part(self):
+        await self.bot.handle({"update_type": "bot_started"}, self.start())
+        await self.say("привет\nФорсунка 4M51")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARTS)
+        self.assertEqual(conv["data"]["items"], ["Форсунка 4M51"])
+        self.assertIn("Не разобрал", self.fake_client.last_user_text())
+
+    def test_junk_words_are_not_parts(self):
+        junk = self.bot.settings.junk_words
+        for line in ("привет", "тест", "ок", "гавно", "да", "пошёл на хуй"):
+            self.assertFalse(handlers._looks_like_part(line, junk), line)
+        for line in ("Форсунка 4M51", "1234", "фильтр масляный", "колодки WVA 29087"):
+            self.assertTrue(handlers._looks_like_part(line, junk), line)
 
     async def test_tech_branch_with_photos(self):
         await self.bot.handle({"update_type": "bot_started"}, self.start())
@@ -399,7 +425,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(
             {"mid": greet_mid, "text": None, "attachments": []}, self.fake_client.edits
         )
-        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAMS)
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
+        self.assertIn("Список запчастей", self.fake_client.last_user_text())
 
     async def test_params_text_drops_old_keyboard_and_sends_screen_below(self):
         await self.run_to_params()

@@ -9,6 +9,34 @@ from dataclasses import dataclass
 _LOG_LEVELS = {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}
 _SECRET_RE = re.compile(r"[A-Za-z0-9-]{5,256}")
 
+# Слова, из которых не может состоять позиция заявки: приветствия, служебные
+# ответы, мат. Слова короче 4 символов сравниваются целиком, длиннее — по началу
+# слова (корни), поэтому «говн» ловит и «говно», и «говна».
+# Переопределяется переменной окружения JUNK_WORDS (через запятую).
+DEFAULT_JUNK_WORDS = frozenset(
+    {
+        # приветствия и служебные ответы
+        "здравствуйте", "здравствуй", "привет", "приветик", "прив", "хай",
+        "hello", "hi", "добрый", "день", "вечер", "утро", "ночи",
+        "да", "нет", "ок", "окей", "ага", "угу", "ну", "это", "этот",
+        "мне", "вы", "ты", "не", "на", "по", "в", "и", "а", "но",
+        "пожалуйста", "спасибо",
+        # «проверяю бота»
+        "тест", "тестирую", "тестирование", "проверка", "проверяю",
+        "чекаю", "бот",
+        # мат и грубости
+        "хуй", "хуя", "хую", "хуе", "хуйн", "нахуй", "нахер", "хер", "херн",
+        "пизд", "бля", "блят", "бляд", "еба", "ебу", "ебал", "ебан", "ебат",
+        "ебуч", "сучк", "говн", "гавн", "дерьм", "залуп", "пидор", "пидар",
+        "гандон", "мудак", "мудил", "жоп", "пошел", "пошла", "пошли", "иди",
+    }
+)
+
+
+def _words(raw: str) -> frozenset[str]:
+    items = (item.strip().lower().replace("ё", "е") for item in raw.split(","))
+    return frozenset(item for item in items if item)
+
 
 @dataclass(frozen=True)
 class Settings:
@@ -25,6 +53,7 @@ class Settings:
     draft_ttl_hours: int
     updates_retention_days: int
     log_level: str
+    junk_words: frozenset[str] = DEFAULT_JUNK_WORDS
 
 
 def _required(env: Mapping[str, str], name: str) -> str:
@@ -89,4 +118,5 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         draft_ttl_hours=_integer(env, "DRAFT_TTL_HOURS", 24, 1),
         updates_retention_days=_integer(env, "UPDATES_RETENTION_DAYS", 30, 1),
         log_level=log_level,
+        junk_words=_words(env.get("JUNK_WORDS", "")) or DEFAULT_JUNK_WORDS,
     )
