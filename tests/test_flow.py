@@ -838,8 +838,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conv["state"], states.IDLE)
         accepted = next(m for m in reversed(self.fake_client.sent) if m["user_id"] is not None)
         buttons = accepted["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(len(buttons), 1)
         self.assertEqual(buttons[0][0]["text"], "🆕 Новая заявка")
-        self.assertEqual(buttons[1][0]["text"], "🔍 Подбор по технике")
 
         await self.click("start|quick")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)

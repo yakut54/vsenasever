@@ -101,10 +101,9 @@ def greeting() -> list[list[dict[str, Any]]]:
 
 
 def after_order() -> list[list[dict[str, Any]]]:
-    return [
-        [_step_button("start", "quick", "🆕 Новая заявка")],
-        [_step_button("start", "tech", "🔍 Подбор по технике")],
-    ]
+    # Одна кнопка: после заявки клиент хочет просто начать новую, а не выбирать
+    # между «быстрой» и «подбором по технике» — это и вызывало путаницу.
+    return [[_step_button("start", "quick", "🆕 Новая заявка")]]
 
 
 def tech_type() -> list[list[dict[str, Any]]]:
