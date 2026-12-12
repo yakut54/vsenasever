@@ -11,15 +11,17 @@ docker-compose.yml       # caddy + bot + pg, наружу только 80/443
 Caddyfile                # automatic HTTPS, /webhook -> bot:8000
 bot/app.py               # POST /webhook (403 без секрета), GET /health, жизненный цикл
 bot/config.py            # настройки из .env с проверкой при старте
-bot/events.py            # разбор обновлений MAX (текст, фото, контакт, кнопки)
-bot/dispatcher.py        # фоновая обработка: очередь на пользователя, повтор после рестарта
-bot/db.py                # схема БД (автосоздание) и запросы
-bot/max_api.py           # клиент MAX API: таймауты, ретраи, лимиты скорости
+bot/limits.py            # лимиты заявки (общие для логики и текстов)
 bot/states.py            # состояния диалога
-bot/keyboards.py         # inline-клавиатуры и переключатели
-bot/texts.py             # все тексты и карточка заявки
-bot/handlers.py          # сценарий диалога и отправка заявки
+bot/phone.py             # нормализация телефонов и проверка контакта MAX
+bot/events.py            # разбор обновлений MAX в нормализованный Event
+bot/dispatcher.py        # фоновая обработка: очередь на пользователя, повтор после рестарта
+bot/max_api.py           # клиент MAX API: таймауты, ретраи, лимиты скорости
 bot/subscribe.py         # подписка на вебхук с параметром secret
+bot/db/                  # слой БД: schema, users, conversations, orders, updates
+bot/texts/               # тексты: prompts, screens, card, общие утилиты
+bot/keyboards/           # inline-клавиатуры: base, options, screens
+bot/handlers/            # сценарий диалога (Bot собран из миксинов)
 bot/Dockerfile           # python:3.14-slim + CA Минцифры, запуск не от root
 tests/                   # unittest: python -m unittest discover -s tests
 scripts/install-ca.sh    # CA Минцифры в систему (для curl/host)

@@ -1,13 +1,14 @@
 """Разбор входящих обновлений MAX в простую нормализованную модель.
 
 Остальной код не знает про структуру JSON MAX: только про Event.
+Утилиты телефона живут в phone.py и переэкспортируются для обратной совместимости.
 """
 from __future__ import annotations
 
-import hashlib
-import hmac
-import re
 from dataclasses import dataclass
+
+from phone import contact_hash_matches, phone_from_vcf
+from phone import normalize_phone as normalize_phone
 
 START_COMMAND = "/start"
 
@@ -60,42 +61,6 @@ def event_id(update: dict) -> str:
 def display_name(user: dict) -> str:
     full = " ".join(p for p in (user.get("first_name"), user.get("last_name")) if p).strip()
     return full or user.get("name") or "друг"
-
-
-_TEL_RE = re.compile(r"^TEL[^:\r\n]*:(.+)$", re.IGNORECASE | re.MULTILINE)
-
-
-def normalize_phone(raw: str) -> str | None:
-    """+7XXXXXXXXXX для российских номеров, иначе +<цифры>. None, если это не номер."""
-    digits = re.sub(r"\D", "", raw or "")
-    if len(digits) == 11 and digits[0] in "78":
-        return "+7" + digits[1:]
-    if len(digits) == 10 and digits[0] == "9":
-        return "+7" + digits
-    if 10 <= len(digits) <= 15 and (raw or "").strip().startswith("+"):
-        return "+" + digits
-    return None
-
-
-def phone_from_vcf(vcf: str | None) -> str | None:
-    if not vcf:
-        return None
-    match = _TEL_RE.search(vcf.replace("\\r\\n", "\n").replace("\\n", "\n"))
-    return normalize_phone(match.group(1).strip()) if match else None
-
-
-def contact_hash_matches(vcf: str | None, provided: str | None, bot_token: str) -> bool:
-    """HMAC-SHA256(токен бота, vcf_info) подтверждает, что это номер самого пользователя.
-
-    Документация не уточняет вариант переноса строк, поэтому пробуем оба.
-    """
-    if not vcf or not provided:
-        return False
-    for candidate in (vcf, vcf.replace("\r\n", "\n")):
-        digest = hmac.new(bot_token.encode(), candidate.encode(), hashlib.sha256).hexdigest()
-        if hmac.compare_digest(digest, provided.lower()):
-            return True
-    return False
 
 
 def _parse_attachments(
@@ -171,3 +136,17 @@ def parse_update(update: dict, bot_token: str) -> Event | None:
         )
 
     return None
+
+
+__all__ = [
+    "Contact",
+    "Event",
+    "Image",
+    "START_COMMAND",
+    "contact_hash_matches",
+    "display_name",
+    "event_id",
+    "normalize_phone",
+    "parse_update",
+    "phone_from_vcf",
+]
