@@ -47,9 +47,9 @@ def order_card(order: dict[str, Any]) -> str:
     tech = " · ".join(tech_parts) or "не указана"
     images = order.get("images") or []
     items = clip(order.get("items") or "—", CARD_ITEMS_LIMIT)
-    # Каждая позиция в <code>: нет автоподсветки артикулов как ссылок/телефонов,
-    # и менеджер копирует позицию в один тап.
-    item_lines = "\n".join(f"<code>{esc(line)}</code>" for line in items.splitlines())
+    # Позиции — обычным текстом (моноширинный <code> режет глаз, а артикулы
+    # вроде «4M51» не похожи на телефон/дату и не подсвечиваются).
+    item_lines = "\n".join(esc(line) for line in items.splitlines())
 
     lines = [
         f"🆕 <b>Заявка №{order['id']}</b>",
