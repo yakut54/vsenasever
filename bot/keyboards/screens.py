@@ -4,7 +4,14 @@ from __future__ import annotations
 from typing import Any
 
 from .base import _button, _step_button
-from .options import BRAND_OPTIONS, DEFAULTS, IDENT_OPTIONS, PARAM_LABELS, TECH_OPTIONS
+from .options import (
+    BRAND_OPTIONS,
+    DEFAULTS,
+    IDENT_OPTIONS,
+    PARAM_LABELS,
+    TECH_OPTIONS,
+    pick_options,
+)
 
 
 def greeting() -> list[list[dict[str, Any]]]:
@@ -87,6 +94,16 @@ def params(current: dict[str, str]) -> list[list[dict[str, Any]]]:
             # VIN/кузов необязателен: быстрый вход не должен тормозить заявку.
             rows.append([_step_button("params", "ident", _ident_caption(current))])
     rows.append([_step_button("params", "next", "✅ Далее (город и контакт)")])
+    return rows
+
+
+def param_picker(name: str, current: str) -> list[list[dict[str, Any]]]:
+    """Пикер одного параметра: все варианты разом + «Назад», текущий помечен."""
+    rows = []
+    for value, label in pick_options(name):
+        mark = "✓ " if value == current else ""
+        rows.append([_step_button("pick", "set", mark + label, value)])
+    rows.append([_step_button("pick", "back", "↩️ Назад")])
     return rows
 
 

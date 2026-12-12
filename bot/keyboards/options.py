@@ -62,12 +62,13 @@ _CYCLES = {
 }
 
 
-def cycle(name: str, current: str) -> str:
+def pick_options(name: str) -> list[tuple[str, str]]:
+    """Варианты (значение, подпись) для пикера параметра; '' = «не указана» у техники."""
     values = _CYCLES[name]
-    try:
-        return values[(values.index(current) + 1) % len(values)]
-    except ValueError:
-        return values[0]
+    pairs = [(value, value) for value in values]
+    if name == "tech_type":
+        pairs[0] = ("", "Не указана")
+    return pairs
 
 
 def option_label(values: list[tuple[str, str]], key: str) -> str | None:

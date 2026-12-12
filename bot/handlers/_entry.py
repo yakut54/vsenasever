@@ -100,6 +100,9 @@ class EntryMixin:
             return keyboards.brand(conv["data"].get("tech_key") or "")
         if state == states.IDENT_KIND:
             return keyboards.ident_kind()
+        if state == states.PARAM_PICK:
+            name = conv["data"].get("param_pick") or ""
+            return keyboards.param_picker(name, conv["data"].get(name) or "")
         return None
 
     async def _start(self, event: Event) -> None:

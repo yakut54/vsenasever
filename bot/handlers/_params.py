@@ -26,9 +26,34 @@ class ParamsMixin:
         if action not in keyboards.DEFAULTS:
             return await self._answer(event, conv, notify=texts.STALE)
 
-        data[action] = keyboards.cycle(action, data.get(action) or keyboards.DEFAULTS[action])
-        await self._answer(
-            event, conv, text=texts.params_screen(data), rows=keyboards.params(data)
+        # Открываем пикер: все варианты разом + «Назад», текущий помечен.
+        data["param_pick"] = action
+        conv["state"] = states.PARAM_PICK
+        await self._answer(event, conv, rows=[])
+        await self._send(
+            event.user_id,
+            conv,
+            texts.PARAM_PICK_PROMPT.format(label=keyboards.PARAM_LABELS[action]),
+            keyboards.param_picker(action, data.get(action) or ""),
+        )
+
+    async def _param_pick(
+        self, event: Event, conv: dict[str, Any], action: str, value: str
+    ) -> None:
+        data = conv["data"]
+        name = data.pop("param_pick", None)
+        if action != "set" or name not in keyboards.DEFAULTS:
+            # «Назад» или неизвестное действие — возвращаемся без изменения.
+            await self._answer(event, conv, rows=[])
+            conv["state"] = states.PARAMS
+            return await self._send(
+                event.user_id, conv, texts.params_screen(data), keyboards.params(data)
+            )
+        data[name] = value
+        await self._answer(event, conv, rows=[])
+        conv["state"] = states.PARAMS
+        await self._send(
+            event.user_id, conv, texts.params_screen(data), keyboards.params(data)
         )
 
     async def _after_params(self, event: Event, conv: dict[str, Any]) -> None:

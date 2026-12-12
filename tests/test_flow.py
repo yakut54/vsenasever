@@ -185,17 +185,21 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
     async def test_quick_request_full_flow(self):
         await self.run_to_params()
         await self.click("params|term")
+        await self.click("pick|set:7–14 дней")
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["term"], "7–14 дней")
+
         await self.click("params|term")
-        await self.click("params|term")
+        await self.click("pick|set:Из Китая (40–60)")
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["term"], "Из Китая (40–60)")
-        await self.click("params|term")
-        self.assertEqual(self.fake_db.convs[self.uid]["data"]["term"], "До 7 дней")
+
         await self.click("params|quality")
+        await self.click("pick|set:Только оригинал")
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["quality"], "Только оригинал")
 
         await self.click("params|tech_type")
+        await self.click("pick|set:Грузовые")
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "Грузовые")
+
         await self.click("params|next")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.CITY)
         await self.say("Иркутск")
@@ -410,15 +414,47 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
         self.assertEqual(buttons[0][0]["type"], "request_contact")
 
-    async def test_tech_cycle_on_params_screen(self):
+    async def test_param_picker_selects_tech(self):
         await self.run_to_params()
         await self.click("params|tech_type")
-        self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "Грузовые")
-        self.assertIn("Техника: Грузовые", self.fake_client.answers[-1]["text"])
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAM_PICK)
+        # Пикер: «Не указана» + три техники + «Назад».
+        picker = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(
+            [row[0]["text"] for row in picker],
+            ["✓ Не указана", "Грузовые", "Спецтехника", "Легковые", "↩️ Назад"],
+        )
+
+        await self.click("pick|set:Грузовые")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARAMS)
+        self.assertEqual(conv["data"]["tech_type"], "Грузовые")
+        self.assertIn("Техника: Грузовые", self.fake_client.last_user_text())
+
+    async def test_param_picker_back_keeps_value(self):
+        await self.run_to_params()
+        before = self.fake_db.convs[self.uid]["data"]["term"]
+        await self.click("params|term")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAM_PICK)
+        await self.click("pick|back")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.PARAMS)
+        self.assertEqual(conv["data"]["term"], before)
+
+    async def test_param_picker_marks_current(self):
+        await self.run_to_params()
         await self.click("params|tech_type")
-        self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "Спецтехника")
+        await self.click("pick|set:Грузовые")
         await self.click("params|tech_type")
+        buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(buttons[1][0]["text"], "✓ Грузовые")
+
+    async def test_param_picker_can_clear_tech(self):
+        await self.run_to_params()
         await self.click("params|tech_type")
+        await self.click("pick|set:Грузовые")
+        await self.click("params|tech_type")
+        await self.click("pick|set:")
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "")
 
     async def test_review_parts_returns_to_editor(self):
@@ -533,10 +569,11 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(buttons[0][0]["text"], "⚡ Быстрая заявка")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.IDLE)
 
-    async def test_params_buttons_show_current_value_after_click(self):
+    async def test_params_screen_shows_current_value_after_pick(self):
         await self.run_to_params()
         await self.click("params|term")
-        buttons = self.fake_client.answers[-1]["attachments"][0]["payload"]["buttons"]
+        await self.click("pick|set:7–14 дней")
+        buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
         self.assertEqual(buttons[0][0]["text"], "🚚 Техника: не указана")
         self.assertEqual(buttons[1][0]["text"], "🚙 VIN / номер кузова: не указано")
         self.assertEqual(buttons[2][0]["text"], "⏱ Срок: 7–14 дней")
@@ -904,13 +941,21 @@ class CardTests(unittest.TestCase):
         self.assertEqual(texts.clip("abc", 3), "abc")
         self.assertEqual(texts.clip("abcd", 3), "ab…")
 
-    def test_cycle_wraps_and_ignores_unknown(self):
+    def test_pick_options(self):
         import keyboards
-        self.assertEqual(keyboards.cycle("term", "Из Китая (40–60)"), "До 7 дней")
-        self.assertEqual(keyboards.cycle("term", "неизвестно"), "До 7 дней")
-        self.assertEqual(keyboards.cycle("payer", "Физлицо"), "Организация (безнал)")
-        self.assertEqual(keyboards.cycle("tech_type", "Легковые"), "")
-        self.assertEqual(keyboards.cycle("tech_type", ""), "Грузовые")
+        self.assertEqual(
+            keyboards.pick_options("tech_type"),
+            [
+                ("", "Не указана"),
+                ("Грузовые", "Грузовые"),
+                ("Спецтехника", "Спецтехника"),
+                ("Легковые", "Легковые"),
+            ],
+        )
+        self.assertEqual(
+            keyboards.pick_options("payer"),
+            [("Физлицо", "Физлицо"), ("Организация (безнал)", "Организация (безнал)")],
+        )
 
     def test_payload_roundtrip(self):
         import keyboards

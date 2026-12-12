@@ -18,8 +18,8 @@ from .options import (
     TECH_OPTIONS,
     TECH_TYPES,
     TERMS,
-    cycle,
     option_label,
+    pick_options,
 )
 from .screens import (
     _ident_caption,
@@ -29,6 +29,7 @@ from .screens import (
     greeting,
     ident_ask,
     ident_kind,
+    param_picker,
     params,
     parts,
     phone,
@@ -63,8 +64,9 @@ __all__ = [
     "clear_confirm",
     "_ident_caption",
     "params",
+    "param_picker",
     "review",
     "phone",
-    "cycle",
+    "pick_options",
     "option_label",
 ]
