@@ -1007,21 +1007,27 @@ class CardTests(unittest.TestCase):
         self.assertNotIn("<X>", card)
         self.assertNotIn("<C>", card)
 
-    def test_card_items_bold_and_textual_date(self):
+    def test_card_items_code_digit_runs_and_textual_date(self):
         from datetime import UTC, datetime
 
         order = {
             "id": 3, "user_id": 5, "name": "Пётр",
-            "items": "Форсунка 4M51\nКолодки WVA 29087", "images": [],
+            "items": "Форсунка 4M51\nЛевый бугель бруса 004903071А1001190 1 2080 2080",
+            "images": [],
             "created_at": datetime(2026, 12, 12, 0, 36, tzinfo=UTC),
             "tech_type": None, "term": "До 7 дней", "quality": "Аналог",
             "payer_type": "Физлицо",
         }
         card = texts.order_card(order)
-        self.assertIn("<b>Форсунка 4M51</b>", card)
-        self.assertIn("<b>Колодки WVA 29087</b>", card)
+        # Обычная позиция без длинного цифрового куска — без <code>.
+        self.assertIn("Форсунка 4M51", card)
+        self.assertNotIn("<code>Форсунка", card)
+        # Артикул с 7+ цифрами — в <code>, имя и количество — обычным шрифтом.
+        self.assertIn(
+            "Левый бугель бруса <code>004903071А1001190</code> 1 2080 2080", card
+        )
+        # Дата — текстом, без <code>.
         self.assertIn("12 декабря 2026, 08:36 (Иркутск)", card)
-        self.assertNotIn("<code>", card)
         self.assertNotIn("\u200b", card)
 
     def test_card_org_inn(self):
