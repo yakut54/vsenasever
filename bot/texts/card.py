@@ -25,12 +25,19 @@ def order_accepted(number: int, delivery_rub: int) -> str:
     )
 
 
+_MONTHS_GEN = [
+    "января", "февраля", "марта", "апреля", "мая", "июня",
+    "июля", "августа", "сентября", "октября", "ноября", "декабря",
+]
+
+
 def _fmt_time(value: Any) -> str:
     if not isinstance(value, datetime):
         return "—"
     if value.tzinfo is None:
         value = value.replace(tzinfo=UTC)
-    return value.astimezone(IRKUTSK).strftime("%d.%m.%Y %H:%M")
+    local = value.astimezone(IRKUTSK)
+    return f"{local.day} {_MONTHS_GEN[local.month - 1]} {local.year}, {local:%H:%M}"
 
 
 def order_card(order: dict[str, Any]) -> str:
@@ -47,9 +54,9 @@ def order_card(order: dict[str, Any]) -> str:
     tech = " · ".join(tech_parts) or "не указана"
     images = order.get("images") or []
     items = clip(order.get("items") or "—", CARD_ITEMS_LIMIT)
-    # Позиции — обычным текстом (моноширинный <code> режет глаз, а артикулы
-    # вроде «4M51» не похожи на телефон/дату и не подсвечиваются).
-    item_lines = "\n".join(esc(line) for line in items.splitlines())
+    # Позиции в <b>: проверяем, отключает ли обычный (не моноширинный) тег
+    # автоподсветку цифр, сохраняя копирование в один тап.
+    item_lines = "\n".join(f"<b>{esc(line)}</b>" for line in items.splitlines())
 
     lines = [
         f"🆕 <b>Заявка №{order['id']}</b>",
@@ -85,5 +92,5 @@ def order_card(order: dict[str, Any]) -> str:
     ]
     if images:
         lines.append(f"\n<b>📷 Фото:</b> {len(images)}")
-    lines.append(f"\n🕒 <code>{_fmt_time(order.get('created_at'))} (Иркутск)</code>")
+    lines.append(f"\n🕒 {_fmt_time(order.get('created_at'))} (Иркутск)")
     return clip("\n".join(lines))

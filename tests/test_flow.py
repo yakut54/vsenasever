@@ -1007,7 +1007,7 @@ class CardTests(unittest.TestCase):
         self.assertNotIn("<X>", card)
         self.assertNotIn("<C>", card)
 
-    def test_card_items_plain_time_code(self):
+    def test_card_items_bold_and_textual_date(self):
         from datetime import UTC, datetime
 
         order = {
@@ -1018,10 +1018,10 @@ class CardTests(unittest.TestCase):
             "payer_type": "Физлицо",
         }
         card = texts.order_card(order)
-        self.assertIn("Форсунка 4M51", card)
-        self.assertIn("Колодки WVA 29087", card)
-        self.assertNotIn("<code>Форсунка", card)
-        self.assertIn("<code>12.12.2026 08:36 (Иркутск)</code>", card)
+        self.assertIn("<b>Форсунка 4M51</b>", card)
+        self.assertIn("<b>Колодки WVA 29087</b>", card)
+        self.assertIn("12 декабря 2026, 08:36 (Иркутск)", card)
+        self.assertNotIn("<code>", card)
         self.assertNotIn("\u200b", card)
 
     def test_card_org_inn(self):
