@@ -1140,6 +1140,10 @@ class CardTests(unittest.TestCase):
         rows = keyboards.review({"ident_value": "XTA21099K01234567"})
         self.assertEqual(rows[1][0]["payload"], "review|ident")
         self.assertIn("XTA21099K01234567", rows[1][0]["text"])
+        # Город и телефон — в одном ряду.
+        self.assertEqual(
+            [btn["payload"] for btn in rows[2]], ["review|city", "review|phone"]
+        )
         # Финальный ряд: «Назад» и «Отправить», отправка — последней.
         self.assertEqual(rows[-1][0]["payload"], "review|back")
         self.assertEqual(rows[-1][1]["payload"], "review|send")

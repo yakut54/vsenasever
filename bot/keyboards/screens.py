@@ -118,8 +118,10 @@ def review(current: dict[str, Any] | None = None) -> list[list[dict[str, Any]]]:
     rows = [
         [_step_button("review", "parts", "✏️ Изменить список")],
         [_step_button("review", "ident", _ident_caption(data))],
-        [_step_button("review", "city", "🏙 Город")],
-        [_step_button("review", "phone", "📱 Телефон")],
+        [
+            _step_button("review", "city", "🏙 Город"),
+            _step_button("review", "phone", "📱 Телефон"),
+        ],
     ]
     if data.get("payer") == ORG_PAYER:
         rows.append([_step_button("review", "inn", _inn_caption(data))])
