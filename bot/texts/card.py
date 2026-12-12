@@ -43,6 +43,10 @@ def order_card(order: dict[str, Any]) -> str:
     tech_parts = [x for x in (order.get("tech_type"), order.get("brand")) if x]
     tech = " · ".join(tech_parts) or "не указана"
     images = order.get("images") or []
+    items = clip(order.get("items") or "—", CARD_ITEMS_LIMIT)
+    # Каждая позиция в <code>: нет автоподсветки артикулов как ссылок/телефонов,
+    # и менеджер копирует позицию в один тап.
+    item_lines = "\n".join(f"<code>{esc(line)}</code>" for line in items.splitlines())
 
     lines = [
         f"🆕 <b>Заявка №{order['id']}</b>",
@@ -63,9 +67,9 @@ def order_card(order: dict[str, Any]) -> str:
         f"<b>🎯 Качество:</b> {esc(order.get('quality') or '—')}",
         "",
         "<b>🛠 Запчасти:</b>",
-        esc(clip(order.get("items") or "—", CARD_ITEMS_LIMIT)),
+        item_lines,
     ]
     if images:
         lines.append(f"\n<b>📷 Фото:</b> {len(images)}")
-    lines.append(f"\n🕒 {_fmt_time(order.get('created_at'))} (Иркутск)")
+    lines.append(f"\n🕒 <code>{_fmt_time(order.get('created_at'))} (Иркутск)</code>")
     return clip("\n".join(lines))

@@ -937,6 +937,22 @@ class CardTests(unittest.TestCase):
         self.assertNotIn("<X>", card)
         self.assertNotIn("<C>", card)
 
+    def test_card_wraps_items_and_time_in_code(self):
+        from datetime import UTC, datetime
+
+        order = {
+            "id": 3, "user_id": 5, "name": "Пётр",
+            "items": "Форсунка 4M51\nКолодки WVA 29087", "images": [],
+            "created_at": datetime(2026, 12, 12, 0, 36, tzinfo=UTC),
+            "tech_type": None, "term": "До 7 дней", "quality": "Аналог",
+            "payer_type": "Физлицо",
+        }
+        card = texts.order_card(order)
+        self.assertIn("<code>Форсунка 4M51</code>", card)
+        self.assertIn("<code>Колодки WVA 29087</code>", card)
+        self.assertIn("<code>12.12.2026 08:36 (Иркутск)</code>", card)
+        self.assertNotIn("\u200b", card)
+
     def test_clip(self):
         self.assertEqual(texts.clip("abc", 3), "abc")
         self.assertEqual(texts.clip("abcd", 3), "ab…")
