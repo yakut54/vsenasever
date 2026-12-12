@@ -123,7 +123,11 @@ def review(current: dict[str, Any] | None = None) -> list[list[dict[str, Any]]]:
     ]
     if data.get("payer") == ORG_PAYER:
         rows.append([_step_button("review", "inn", _inn_caption(data))])
-    rows.append([_step_button("review", "send", "✅ Отправить заявку")])
+    # Шаг назад — к параметрам; отправка остаётся последней кнопкой справа.
+    rows.append([
+        _step_button("review", "back", "↩️ Назад"),
+        _step_button("review", "send", "✅ Отправить"),
+    ])
     return rows
 
 

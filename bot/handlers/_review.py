@@ -48,6 +48,17 @@ class ReviewMixin:
         if action == "send":
             await self._answer(event, conv, rows=[])
             return await self._finalize(event, conv)
+        if action == "back":
+            # Возврат к параметрам: оттуда «Далее» снова приведёт на сводку.
+            conv["state"] = states.PARAMS
+            conv["data"].pop("param_pick", None)
+            await self._answer(event, conv, rows=[])
+            return await self._send(
+                event.user_id,
+                conv,
+                texts.params_screen(conv["data"]),
+                keyboards.params(conv["data"]),
+            )
         if action == "parts":
             conv["state"] = states.PARTS
             data = conv["data"]

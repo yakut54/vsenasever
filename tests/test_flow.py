@@ -537,6 +537,18 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARTS)
         self.assertIn("Список запчастей", self.fake_client.last_user_text())
 
+    async def test_review_back_returns_to_params(self):
+        await self.run_to_review()
+        await self.click("review|back")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.PARAMS)
+        self.assertIn("Параметры предложения", self.fake_client.last_user_text())
+        # Из параметров «Далее» снова возвращает на сводку, не теряя данные.
+        await self.click("params|next")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertEqual(conv["data"]["city"], "Иркутск")
+        self.assertEqual(conv["data"]["phone"], "+79990001122")
+
     async def test_invalid_inputs_keep_state(self):
         await self.run_to_params()
         await self.click("params|next")
@@ -1007,7 +1019,7 @@ class CardTests(unittest.TestCase):
         self.assertNotIn("<X>", card)
         self.assertNotIn("<C>", card)
 
-    def test_card_items_code_digit_runs_and_textual_date(self):
+    def test_card_items_plain_and_textual_date(self):
         from datetime import UTC, datetime
 
         order = {
@@ -1019,14 +1031,12 @@ class CardTests(unittest.TestCase):
             "payer_type": "Физлицо",
         }
         card = texts.order_card(order)
-        # Обычная позиция без длинного цифрового куска — без <code>.
+        # Позиции — обычным текстом: теги не отключают клиентскую подсветку
+        # цифр в MAX, поэтому <code>/<b> только добавляли моношрифт.
         self.assertIn("Форсунка 4M51", card)
-        self.assertNotIn("<code>Форсунка", card)
-        # Артикул с 7+ цифрами — в <code>, имя и количество — обычным шрифтом.
-        self.assertIn(
-            "Левый бугель бруса <code>004903071А1001190</code> 1 2080 2080", card
-        )
-        # Дата — текстом, без <code>.
+        self.assertIn("Левый бугель бруса 004903071А1001190 1 2080 2080", card)
+        self.assertNotIn("<code>", card)
+        # Дата — текстом, без <code> и без невидимых символов.
         self.assertIn("12 декабря 2026, 08:36 (Иркутск)", card)
         self.assertNotIn("\u200b", card)
 
@@ -1130,8 +1140,9 @@ class CardTests(unittest.TestCase):
         rows = keyboards.review({"ident_value": "XTA21099K01234567"})
         self.assertEqual(rows[1][0]["payload"], "review|ident")
         self.assertIn("XTA21099K01234567", rows[1][0]["text"])
-        # Финальное действие — последним в списке.
-        self.assertEqual(rows[-1][0]["payload"], "review|send")
+        # Финальный ряд: «Назад» и «Отправить», отправка — последней.
+        self.assertEqual(rows[-1][0]["payload"], "review|back")
+        self.assertEqual(rows[-1][1]["payload"], "review|send")
 
     def test_review_screen_flags_photo_without_text(self):
         screen = texts.review_screen({"items": [], "images": ["a"], "term": "До 7 дней",

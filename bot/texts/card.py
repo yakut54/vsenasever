@@ -1,7 +1,6 @@
 """Карточка заявки для канала менеджеров и финальное сообщение клиенту."""
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from html import escape
 from typing import Any
@@ -41,15 +40,6 @@ def _fmt_time(value: Any) -> str:
     return f"{local.day} {_MONTHS_GEN[local.month - 1]} {local.year}, {local:%H:%M}"
 
 
-_CODE_RUN = re.compile(r"\S*\d{7,}\S*")
-
-
-def _code_digit_runs(line: str) -> str:
-    """Цифровые куски артикула (7+ цифр подряд) — в <code>, чтобы MAX не
-    распознавал их как номер телефона. Имя и количество остаются обычным текстом."""
-    return _CODE_RUN.sub(lambda m: f"<code>{m.group(0)}</code>", line)
-
-
 def order_card(order: dict[str, Any]) -> str:
     """Карточка заявки для канала. Ключи — жирным (HTML), значения — как есть.
 
@@ -64,9 +54,7 @@ def order_card(order: dict[str, Any]) -> str:
     tech = " · ".join(tech_parts) or "не указана"
     images = order.get("images") or []
     items = clip(order.get("items") or "—", CARD_ITEMS_LIMIT)
-    # Цифровые куски артикула — в <code> (иначе MAX подсвечивает их как телефон),
-    # имя и количество позиции — обычным шрифтом.
-    item_lines = "\n".join(_code_digit_runs(esc(line)) for line in items.splitlines())
+    item_lines = "\n".join(esc(line) for line in items.splitlines())
 
     lines = [
         f"🆕 <b>Заявка №{order['id']}</b>",
