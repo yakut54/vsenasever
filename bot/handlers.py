@@ -693,7 +693,7 @@ class Bot:
         card = texts.order_card(order)
         try:
             mid = await self.client.send_message(
-                chat_id=channel, text=card, attachments=attachments or None
+                chat_id=channel, text=card, attachments=attachments or None, fmt="html"
             )
         except MaxApiError as exc:
             # Отказ на уровне запроса (4xx, кроме 429): сеть и 5xx лечим повтором,
@@ -713,6 +713,7 @@ class Bot:
                     chat_id=channel,
                     text=card + f"\n\n📷 Фото в диалоге с клиентом: {len(tokens)}",
                     attachments=None,
+                    fmt="html",
                 )
             except Exception as retry_exc:
                 await db.mark_order_error(self.pool, int(order["id"]), repr(retry_exc))

@@ -49,7 +49,7 @@ class FakeClient:
         mid = f"mid{self._n}"
         self.sent.append({
             "mid": mid, "user_id": user_id, "chat_id": chat_id,
-            "text": text, "attachments": attachments,
+            "text": text, "attachments": attachments, "fmt": fmt,
         })
         return mid
 
@@ -231,7 +231,8 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("user_id 555", card["text"])
         self.assertNotIn("@", card["text"])
         self.assertIn("Форсунка 4M51", card["text"])
-        self.assertIn("Техника: Грузовые", card["text"])
+        self.assertIn("<b>🚚 Техника:</b> Грузовые", card["text"])
+        self.assertEqual(card["fmt"], "html")
 
         self.assertIn(f"Заявка №{order['id']} принята", self.fake_client.last_user_text())
         self.assertIn("оформить ещё одну заявку", self.fake_client.last_user_text())
@@ -352,7 +353,7 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         card = next(m for m in self.fake_client.sent if m["chat_id"] == CHANNEL)
         tokens = [a["payload"]["token"] for a in card["attachments"]]
         self.assertEqual(tokens, ["tok1", "tok2", "tok3"])
-        self.assertIn("VIN: LZZ5BLSB9KA123456", card["text"])
+        self.assertIn("<b>🔖 VIN:</b> LZZ5BLSB9KA123456", card["text"])
 
     async def test_light_car_skips_brand(self):
         await self.bot.handle({"update_type": "bot_started"}, self.start())
@@ -872,15 +873,32 @@ class CardTests(unittest.TestCase):
         self.assertIn("Пётр · user_id 1", card)
         self.assertNotIn("@", card)
         self.assertIn("Спецтехника · Komatsu", card)
-        self.assertIn("Серийный номер: S123", card)
-        self.assertIn("Фото: 2", card)
+        self.assertIn("<b>🔖 Серийный номер:</b> S123", card)
+        self.assertIn("<b>📷 Фото:</b> 2", card)
 
     def test_card_without_tech(self):
         order = {"id": 1, "user_id": 5, "name": "Дмитрий", "tech_type": None,
                  "items": "тест", "images": []}
         card = texts.order_card(order)
-        self.assertIn("Техника: не указана", card)
+        self.assertIn("<b>🚚 Техника:</b> не указана", card)
         self.assertNotIn("без @username", card)
+
+    def test_card_escapes_user_input(self):
+        order = {
+            "id": 2, "user_id": 5, "name": "А<Б>", "phone": "+7999&",
+            "city": "Город<X>", "payer_type": "Физлицо", "tech_type": None,
+            "ident_kind": "VIN", "ident_value": "A&B<C>",
+            "items": "деталь <важная> & другая", "images": [], "term": "До 7 дней",
+            "quality": "Оригинал / аналог",
+        }
+        card = texts.order_card(order)
+        self.assertIn("А&lt;Б&gt;", card)
+        self.assertIn("Город&lt;X&gt;", card)
+        self.assertIn("A&amp;B&lt;C&gt;", card)
+        self.assertIn("деталь &lt;важная&gt; &amp; другая", card)
+        self.assertNotIn("<Б>", card)
+        self.assertNotIn("<X>", card)
+        self.assertNotIn("<C>", card)
 
     def test_clip(self):
         self.assertEqual(texts.clip("abc", 3), "abc")
@@ -946,8 +964,10 @@ class CardTests(unittest.TestCase):
     def test_review_buttons_show_ident(self):
         import keyboards
         rows = keyboards.review({"ident_value": "XTA21099K01234567"})
-        self.assertEqual(rows[2][0]["payload"], "review|ident")
-        self.assertIn("XTA21099K01234567", rows[2][0]["text"])
+        self.assertEqual(rows[1][0]["payload"], "review|ident")
+        self.assertIn("XTA21099K01234567", rows[1][0]["text"])
+        # Финальное действие — последним в списке.
+        self.assertEqual(rows[-1][0]["payload"], "review|send")
 
     def test_review_screen_flags_photo_without_text(self):
         screen = texts.review_screen({"items": [], "images": ["a"], "term": "До 7 дней",

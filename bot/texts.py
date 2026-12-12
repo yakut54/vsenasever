@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta, timezone
+from html import escape
 from typing import Any
 
 from limits import MAX_ITEMS, MAX_STORED_PHOTOS
@@ -271,31 +272,41 @@ def _fmt_time(value: Any) -> str:
 
 
 def order_card(order: dict[str, Any]) -> str:
-    tech = " · ".join(x for x in (order.get("tech_type"), order.get("brand")) if x) or "не указана"
+    """Карточка заявки для канала. Ключи — жирным (HTML), значения — как есть.
+
+    Пользовательский ввод экранируется: <, >, & в имени/городе/артикулах
+    не должны ломать разметку и отправку.
+    """
+
+    def esc(value: Any) -> str:
+        return escape(str(value or ""), quote=True)
+
+    tech_parts = [x for x in (order.get("tech_type"), order.get("brand")) if x]
+    tech = " · ".join(tech_parts) or "не указана"
     images = order.get("images") or []
 
     lines = [
-        f"🆕 Заявка №{order['id']}",
+        f"🆕 <b>Заявка №{order['id']}</b>",
         "",
-        f"👤 {order.get('name') or 'без имени'} · user_id {order.get('user_id')}",
-        f"📱 {order.get('phone') or 'телефон не указан'}",
-        f"🏙 {order.get('city') or 'город не указан'}",
-        f"💳 Плательщик: {order.get('payer_type') or '—'}",
+        f"👤 {esc(order.get('name') or 'без имени')} · user_id {order.get('user_id')}",
+        f"📱 {esc(order.get('phone') or 'телефон не указан')}",
+        f"🏙 {esc(order.get('city') or 'город не указан')}",
+        f"<b>💳 Плательщик:</b> {esc(order.get('payer_type') or '—')}",
         "",
-        f"🚚 Техника: {tech}",
+        f"<b>🚚 Техника:</b> {esc(tech)}",
     ]
     if order.get("ident_value"):
         kind = order.get("ident_kind") or "VIN / номер кузова"
-        lines.append(f"🔖 {kind}: {clip(order['ident_value'], 200)}")
+        lines.append(f"<b>🔖 {esc(kind)}:</b> {esc(clip(order['ident_value'], 200))}")
     lines += [
         "",
-        f"⏱ Срок: {order.get('term') or '—'}",
-        f"🎯 Качество: {order.get('quality') or '—'}",
+        f"<b>⏱ Срок:</b> {esc(order.get('term') or '—')}",
+        f"<b>🎯 Качество:</b> {esc(order.get('quality') or '—')}",
         "",
-        "🛠 Запчасти:",
-        clip(order.get("items") or "—", CARD_ITEMS_LIMIT),
+        "<b>🛠 Запчасти:</b>",
+        esc(clip(order.get("items") or "—", CARD_ITEMS_LIMIT)),
     ]
     if images:
-        lines.append(f"\n📷 Фото: {len(images)}")
+        lines.append(f"\n<b>📷 Фото:</b> {len(images)}")
     lines.append(f"\n🕒 {_fmt_time(order.get('created_at'))} (Иркутск)")
     return clip("\n".join(lines))

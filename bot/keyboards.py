@@ -177,12 +177,13 @@ def params(current: dict[str, str]) -> list[list[dict[str, Any]]]:
 
 
 def review(current: dict[str, Any] | None = None) -> list[list[dict[str, Any]]]:
+    # «Отправить» — последняя: сначала редактирование, финальное действие внизу.
     return [
-        [_step_button("review", "send", "✅ Отправить заявку")],
         [_step_button("review", "parts", "✏️ Изменить список")],
         [_step_button("review", "ident", _ident_caption(current))],
         [_step_button("review", "city", "🏙 Город")],
         [_step_button("review", "phone", "📱 Телефон")],
+        [_step_button("review", "send", "✅ Отправить заявку")],
     ]
 
 
