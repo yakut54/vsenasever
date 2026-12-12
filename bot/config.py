@@ -56,6 +56,7 @@ class Settings:
     draft_ttl_hours: int
     updates_retention_days: int
     log_level: str
+    dadata_api_key: str = ""
     junk_words: frozenset[str] = DEFAULT_JUNK_WORDS
 
 
@@ -121,5 +122,6 @@ def load(env: Mapping[str, str] | None = None) -> Settings:
         draft_ttl_hours=_integer(env, "DRAFT_TTL_HOURS", 24, 1),
         updates_retention_days=_integer(env, "UPDATES_RETENTION_DAYS", 30, 1),
         log_level=log_level,
+        dadata_api_key=env.get("DADATA_API_KEY", "").strip(),
         junk_words=_words(env.get("JUNK_WORDS", "")) or DEFAULT_JUNK_WORDS,
     )

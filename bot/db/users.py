@@ -22,7 +22,8 @@ async def upsert_user(pool: asyncpg.Pool, user_id: int, name: str) -> None:
 
 async def get_profile(pool: asyncpg.Pool, user_id: int) -> dict[str, Any] | None:
     row = await pool.fetchrow(
-        "SELECT phone, city, payer_type, consent_at FROM bot_users WHERE user_id = $1",
+        "SELECT phone, city, payer_type, consent_at, inn, company_name, company_status "
+        "FROM bot_users WHERE user_id = $1",
         user_id,
     )
     return dict(row) if row else None
@@ -36,11 +37,16 @@ async def save_profile(
     city: str | None = None,
     payer_type: str | None = None,
     consent: bool = False,
+    inn: str | None = None,
+    company_name: str | None = None,
+    company_status: str | None = None,
 ) -> None:
     await pool.execute(
         """
-        INSERT INTO bot_users (user_id, phone, city, payer_type, consent_at)
-        VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE NULL END)
+        INSERT INTO bot_users (
+            user_id, phone, city, payer_type, consent_at, inn, company_name, company_status
+        )
+        VALUES ($1, $2, $3, $4, CASE WHEN $5 THEN now() ELSE NULL END, $6, $7, $8)
         ON CONFLICT (user_id) DO UPDATE
            SET phone = COALESCE(EXCLUDED.phone, bot_users.phone),
                city = COALESCE(EXCLUDED.city, bot_users.city),
@@ -48,13 +54,19 @@ async def save_profile(
                consent_at = CASE
                    WHEN $5 THEN COALESCE(bot_users.consent_at, now())
                    ELSE bot_users.consent_at
-               END
+               END,
+               inn = COALESCE(EXCLUDED.inn, bot_users.inn),
+               company_name = COALESCE(EXCLUDED.company_name, bot_users.company_name),
+               company_status = COALESCE(EXCLUDED.company_status, bot_users.company_status)
         """,
         user_id,
         phone,
         city,
         payer_type,
         consent,
+        inn,
+        company_name,
+        company_status,
     )
 
 

@@ -83,10 +83,12 @@ class FakeDB:
         return dict(self.users.get(user_id) or {}) or None
 
     async def save_profile(self, pool, user_id, *, phone=None, city=None, payer_type=None,
-                           consent=False):
+                           consent=False, inn=None, company_name=None, company_status=None):
         row = self.users.setdefault(user_id, {"phone": None, "city": None,
                                               "payer_type": None, "consent_at": None})
-        for key, value in (("phone", phone), ("city", city), ("payer_type", payer_type)):
+        for key, value in (("phone", phone), ("city", city), ("payer_type", payer_type),
+                           ("inn", inn), ("company_name", company_name),
+                           ("company_status", company_status)):
             if value is not None:
                 row[key] = value
         if consent:
@@ -179,6 +181,16 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.say("Иркутск")
         await self.say("+79990001122")
         self.assertEqual(self.fake_db.convs[self.uid]["state"], states.REVIEW)
+
+    async def run_to_org_inn(self):
+        """Плательщик «Организация» → город → телефон → шаг ИНН."""
+        await self.run_to_params()
+        await self.click("params|payer")
+        await self.click("pick|set:Организация (безнал)")
+        await self.click("params|next")
+        await self.say("Иркутск")
+        await self.say("+79990001122")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.INPUT_INN)
 
     # --- сценарии ------------------------------------------------------
 
@@ -456,6 +468,64 @@ class FlowTest(unittest.IsolatedAsyncioTestCase):
         await self.click("params|tech_type")
         await self.click("pick|set:")
         self.assertEqual(self.fake_db.convs[self.uid]["data"]["tech_type"], "")
+
+    async def test_org_payer_asks_inn(self):
+        await self.run_to_org_inn()
+        buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
+        self.assertEqual(buttons[0][0]["text"], "⏭ Пропустить")
+
+    async def test_inn_skip(self):
+        await self.run_to_org_inn()
+        await self.click("inn|skip")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertNotIn("inn", conv["data"])
+        self.assertIn("Проверьте заявку", self.fake_client.last_user_text())
+
+    async def test_inn_input_valid(self):
+        await self.run_to_org_inn()
+        await self.say("7707083893")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertEqual(conv["data"]["inn"], "7707083893")
+        self.assertIn("7707083893", self.fake_client.last_user_text())
+
+    async def test_inn_input_invalid_stays(self):
+        await self.run_to_org_inn()
+        await self.say("123")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.INPUT_INN)
+        self.assertEqual(self.fake_client.last_user_text(), texts.INN_INVALID)
+
+    async def test_inn_repeat_customer_skips_step(self):
+        self.fake_db.users[self.uid] = {
+            "phone": "+79990001122", "city": "Иркутск", "payer_type": "Физлицо",
+            "consent_at": None, "inn": "7707083893", "company_name": "ООО Тест",
+            "company_status": "ACTIVE",
+        }
+        await self.run_to_params()
+        await self.click("params|payer")
+        await self.click("pick|set:Организация (безнал)")
+        await self.click("params|next")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertIn("7707083893", self.fake_client.last_user_text())
+
+    async def test_review_has_inn_button(self):
+        await self.run_to_org_inn()
+        await self.say("7707083893")
+        buttons = self.fake_client.sent[-1]["attachments"][0]["payload"]["buttons"]
+        captions = [row[0]["text"] for row in buttons]
+        self.assertTrue(any(t == "🏢 ИНН: 7707083893" for t in captions))
+
+    async def test_inn_edit_from_review(self):
+        await self.run_to_org_inn()
+        await self.say("7707083893")
+        await self.click("review|inn")
+        self.assertEqual(self.fake_db.convs[self.uid]["state"], states.INPUT_INN)
+        await self.say("500100732259")
+        conv = self.fake_db.convs[self.uid]
+        self.assertEqual(conv["state"], states.REVIEW)
+        self.assertEqual(conv["data"]["inn"], "500100732259")
 
     async def test_review_parts_returns_to_editor(self):
         await self.run_to_params()
@@ -952,6 +1022,32 @@ class CardTests(unittest.TestCase):
         self.assertIn("<code>Колодки WVA 29087</code>", card)
         self.assertIn("<code>12.12.2026 08:36 (Иркутск)</code>", card)
         self.assertNotIn("\u200b", card)
+
+    def test_card_org_inn(self):
+        order = {
+            "id": 9, "user_id": 1, "name": "Пётр", "phone": "+79990001122",
+            "city": "Иркутск", "payer_type": "Организация (безнал)", "tech_type": "Грузовые",
+            "inn": "7707083893", "company_name": "ООО «Ромашка»",
+            "company_status": "ACTIVE", "items": "Форсунка", "images": [],
+            "term": "До 7 дней", "quality": "Оригинал / аналог",
+        }
+        card = texts.order_card(order)
+        self.assertIn("<code>7707083893</code>", card)
+        self.assertIn("ООО «Ромашка»", card)
+        self.assertIn("https://zachestnyibiznes.ru/company/ul/7707083893", card)
+        self.assertNotIn("⚠️", card)
+
+    def test_card_org_inn_warns_non_active(self):
+        order = {
+            "id": 10, "user_id": 1, "name": "Пётр", "payer_type": "Организация (безнал)",
+            "inn": "500100732259", "company_name": "ИП Иванов",
+            "company_status": "LIQUIDATING", "items": "Форсунка", "images": [],
+            "tech_type": None, "term": "До 7 дней", "quality": "Аналог",
+        }
+        card = texts.order_card(order)
+        self.assertIn("⚠️", card)
+        self.assertIn("LIQUIDATING", card)
+        self.assertIn("https://zachestnyibiznes.ru/ip/500100732259", card)
 
     def test_clip(self):
         self.assertEqual(texts.clip("abc", 3), "abc")

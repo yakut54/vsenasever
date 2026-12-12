@@ -74,7 +74,7 @@ class ParamsMixin:
         if not phone:
             await self._ask_phone(event.user_id, conv)
             return
-        await self._review(event.user_id, conv)
+        await self._after_phone(event, conv)
 
     async def _ask_phone(self, user_id: int, conv: dict[str, Any]) -> None:
         conv["state"] = states.PHONE

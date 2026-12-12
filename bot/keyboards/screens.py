@@ -8,6 +8,7 @@ from .options import (
     BRAND_OPTIONS,
     DEFAULTS,
     IDENT_OPTIONS,
+    ORG_PAYER,
     PARAM_LABELS,
     TECH_OPTIONS,
     pick_options,
@@ -85,6 +86,10 @@ def _ident_caption(current: dict[str, Any] | None) -> str:
     return f"🚙 {kind}: {short}"
 
 
+def _inn_caption(data: dict[str, Any] | None) -> str:
+    return f"🏢 ИНН: {(data or {}).get('inn') or 'не указан'}"
+
+
 def params(current: dict[str, str]) -> list[list[dict[str, Any]]]:
     rows: list[list[dict[str, Any]]] = []
     for name, label in PARAM_LABELS.items():
@@ -109,14 +114,22 @@ def param_picker(name: str, current: str) -> list[list[dict[str, Any]]]:
 
 def review(current: dict[str, Any] | None = None) -> list[list[dict[str, Any]]]:
     # «Отправить» — последняя: сначала редактирование, финальное действие внизу.
-    return [
+    data = current or {}
+    rows = [
         [_step_button("review", "parts", "✏️ Изменить список")],
-        [_step_button("review", "ident", _ident_caption(current))],
+        [_step_button("review", "ident", _ident_caption(data))],
         [_step_button("review", "city", "🏙 Город")],
         [_step_button("review", "phone", "📱 Телефон")],
-        [_step_button("review", "send", "✅ Отправить заявку")],
     ]
+    if data.get("payer") == ORG_PAYER:
+        rows.append([_step_button("review", "inn", _inn_caption(data))])
+    rows.append([_step_button("review", "send", "✅ Отправить заявку")])
+    return rows
 
 
 def phone() -> list[list[dict[str, Any]]]:
     return [[_button("📱 Отправить мой номер")]]
+
+
+def inn() -> list[list[dict[str, Any]]]:
+    return [[_step_button("inn", "skip", "⏭ Пропустить")]]

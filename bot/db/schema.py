@@ -18,6 +18,9 @@ ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS phone TEXT;
 ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS city TEXT;
 ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS payer_type TEXT;
 ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS consent_at TIMESTAMPTZ;
+ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS inn TEXT;
+ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS company_name TEXT;
+ALTER TABLE bot_users ADD COLUMN IF NOT EXISTS company_status TEXT;
 
 CREATE TABLE IF NOT EXISTS updates (
     id           BIGSERIAL PRIMARY KEY,
@@ -71,6 +74,9 @@ CREATE TABLE IF NOT EXISTS orders (
 );
 CREATE INDEX IF NOT EXISTS orders_created_at_idx ON orders (created_at);
 CREATE INDEX IF NOT EXISTS orders_pending_idx ON orders (created_at) WHERE manager_mid IS NULL;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS inn TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS company_name TEXT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS company_status TEXT;
 """
 
 

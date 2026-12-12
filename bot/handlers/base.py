@@ -12,6 +12,7 @@ from ._draft import DraftMixin
 from ._entry import EntryMixin
 from ._finalize import FinalizeMixin
 from ._ident import IdentMixin
+from ._inn import InnMixin
 from ._params import ParamsMixin
 from ._review import ReviewMixin
 from ._state import StateMixin
@@ -24,6 +25,7 @@ class Bot(
     DraftMixin,
     ReviewMixin,
     IdentMixin,
+    InnMixin,
     TechMixin,
     ParamsMixin,
     ContactMixin,

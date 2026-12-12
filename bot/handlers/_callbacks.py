@@ -35,6 +35,8 @@ class CallbacksMixin:
             return await self._params(event, conv, action)
         if step == "pick":
             return await self._param_pick(event, conv, action, value)
+        if step == "inn":
+            return await self._inn_skip(event, conv, action)
         if step == "review":
             return await self._review_action(event, conv, action)
         return await self._answer(event, conv, notify=texts.STALE)
@@ -50,5 +52,6 @@ class CallbacksMixin:
             "parts": states.PARTS,
             "params": states.PARAMS,
             "pick": states.PARAM_PICK,
+            "inn": states.INPUT_INN,
             "review": states.REVIEW,
         }.get(step) == state

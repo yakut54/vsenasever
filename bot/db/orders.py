@@ -19,6 +19,9 @@ _ORDER_FIELDS = (
     "items",
     "term",
     "quality",
+    "inn",
+    "company_name",
+    "company_status",
 )
 
 
@@ -28,8 +31,9 @@ async def create_order(pool: asyncpg.Pool, order: dict[str, Any]) -> int:
         """
         INSERT INTO orders (
             user_id, name, phone, city, payer_type,
-            tech_type, brand, ident_kind, ident_value, items, term, quality, images
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::jsonb)
+            tech_type, brand, ident_kind, ident_value, items, term, quality,
+            inn, company_name, company_status, images
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16::jsonb)
         RETURNING id
         """,
         *values,

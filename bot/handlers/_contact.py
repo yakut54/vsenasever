@@ -32,7 +32,7 @@ class ContactMixin:
         if phone:
             # Телефон уже знаем — не гоняем клиента по второму кругу.
             conv["data"]["phone"] = phone
-            return await self._review(event.user_id, conv)
+            return await self._after_phone(event, conv)
         await self._ask_phone(event.user_id, conv)
 
     async def _phone(self, event: Event, conv: dict[str, Any]) -> None:
@@ -54,4 +54,4 @@ class ContactMixin:
         await db.save_profile(self.pool, event.user_id, phone=phone, consent=True)
         if not verified:
             log.info("телефон введён вручную (без подтверждения MAX) у %s", event.user_id)
-        await self._review(event.user_id, conv)
+        await self._after_phone(event, conv)

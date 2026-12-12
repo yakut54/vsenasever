@@ -5,6 +5,9 @@ from datetime import UTC, datetime
 from html import escape
 from typing import Any
 
+from inn_lookup import inn_link
+from keyboards import ORG_PAYER
+
 from .common import CARD_ITEMS_LIMIT, IRKUTSK, clip
 
 
@@ -55,6 +58,17 @@ def order_card(order: dict[str, Any]) -> str:
         f"📱 {esc(order.get('phone') or 'телефон не указан')}",
         f"🏙 {esc(order.get('city') or 'город не указан')}",
         f"<b>💳 Плательщик:</b> {esc(order.get('payer_type') or '—')}",
+    ]
+    inn = order.get("inn")
+    if order.get("payer_type") == ORG_PAYER and inn:
+        lines.append(f"🏢 <b>ИНН:</b> <code>{esc(inn)}</code>")
+        if order.get("company_name"):
+            lines.append(f"🏢 <b>Компания:</b> {esc(order['company_name'])}")
+        status = order.get("company_status")
+        if status and status != "ACTIVE":
+            lines.append(f"⚠️ <b>Статус:</b> {esc(status)}")
+        lines.append(f"🔗 {esc(inn_link(inn))}")
+    lines += [
         "",
         f"<b>🚚 Техника:</b> {esc(tech)}",
     ]

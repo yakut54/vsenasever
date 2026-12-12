@@ -11,11 +11,12 @@ PARAMS = "params"           # экран параметров КП
 PARAM_PICK = "param_pick"   # пикер одного параметра (техника/срок/качество/плательщик)
 CITY = "city"               # город доставки
 PHONE = "phone"             # телефон
+INPUT_INN = "input_inn"     # ввод ИНН организации (для безнала)
 REVIEW = "review"           # проверка всей заявки перед отправкой
 
 KNOWN_STATES = {
     IDLE, PARTS, TECH_TYPE, BRAND, IDENT_KIND, IDENT_VALUE, PARAMS, PARAM_PICK,
-    CITY, PHONE, REVIEW,
+    CITY, PHONE, INPUT_INN, REVIEW,
 }
 
 # Шаги, чей текущий экран несёт inline-клавиатуру. Сообщение пользователя
@@ -23,5 +24,5 @@ KNOWN_STATES = {
 # Актуальный экран с кнопками всегда уходит вниз, под последний ответ клиента.
 KEYBOARD_STEPS = {
     IDLE, PARTS, TECH_TYPE, BRAND, IDENT_KIND, IDENT_VALUE, PARAMS, PARAM_PICK,
-    PHONE, REVIEW,
+    PHONE, INPUT_INN, REVIEW,
 }

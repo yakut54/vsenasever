@@ -62,6 +62,10 @@ class ReviewMixin:
             conv["data"]["ident_back"] = "review"
             await self._answer(event, conv, rows=[])
             return await self._ask_ident(event, conv)
+        if action == "inn":
+            conv["data"]["inn_back"] = "review"
+            await self._answer(event, conv, rows=[])
+            return await self._ask_inn(event.user_id, conv)
         if action == "city":
             conv["state"] = states.CITY
             await self._answer(event, conv, rows=[])

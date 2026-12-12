@@ -93,6 +93,12 @@ def review_screen(
         f"⏱ Срок: {data.get('term')}",
         f"🎯 Качество: {data.get('quality')}",
         f"💳 Плательщик: {data.get('payer')}",
+    ]
+    if data.get("inn"):
+        lines.append(f"🏢 ИНН: {data['inn']}")
+        if data.get("company_name"):
+            lines.append(f"🏢 Компания: {data['company_name']}")
+    lines += [
         f"🏙 Город: {data.get('city') or '—'}",
         f"📱 Телефон: {data.get('phone') or '—'}",
         "",

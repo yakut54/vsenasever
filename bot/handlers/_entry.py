@@ -85,6 +85,8 @@ class EntryMixin:
             return await self._city(event, conv)
         if state == states.PHONE:
             return await self._phone(event, conv)
+        if state == states.INPUT_INN:
+            return await self._inn_input(event, conv)
         if state == states.REVIEW:
             return await self._review_message(event, conv)
         # TECH_TYPE, BRAND, IDENT_KIND — только кнопки: подсказываем

@@ -32,6 +32,9 @@ class FinalizeMixin:
             "items": "\n".join(data.get("items") or []),
             "term": data.get("term"),
             "quality": data.get("quality"),
+            "inn": data.get("inn"),
+            "company_name": data.get("company_name"),
+            "company_status": data.get("company_status"),
             "images": (data.get("images") or [])[:MAX_STORED_PHOTOS],
         }
         number = await db.create_order(self.pool, order)
